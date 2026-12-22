@@ -65,7 +65,7 @@ def test_home_assistant_cannot_call_outside_numbers():
     ({"ring_on_incoming": ["999"]}, "unknown extensions"),
     ({"sip_port": 10050}, "inside the RTP range"),
     ({"home_assistant_extension": "101"}, "same number"),
-    ({"google_voice_mode": "webrtc"}, "off or gvsip"),
+    ({"google_voice_mode": "webrtc"}, "off, web or gvsip"),
     ({**GVSIP, "google_voice_number": "12"}, "phone number"),
     ({**GVSIP, "google_refresh_token": "a b"}, "google_refresh_token"),
     ({**GVSIP, "ring_on_incoming": []}, "ring_on_incoming"),
@@ -89,3 +89,45 @@ def test_main_reports_bad_options(tmp_path, capsys):
     assert rc.main(["render", str(options), str(tmp_path)]) == 1
     assert "Option problem" in capsys.readouterr().err
     assert not (tmp_path / "pjsip.conf").exists()
+
+
+SIGN_IN_FILE = {"version": 1, "key": "google_voice.sip_sign_in", "data": {
+    "username": "AXW-user_name=", "password": "pass+word/1==",
+    "domain": "web.c.pbx.voice.sip.google.com", "expires": 1798094544}}
+
+
+def test_web_mode_waits_for_the_sign_in():
+    out = files(google_voice_mode="web")
+    assert "google-voice" not in out["pjsip.conf"]
+    assert "Congestion" in out["extensions.conf"]
+
+
+def test_web_mode_with_sign_in():
+    opts = rc.parse_options({**BASE, "google_voice_mode": "web"})
+    out = rc.render(opts, rc.parse_sign_in(SIGN_IN_FILE))
+    pjsip = out["pjsip.conf"]
+    assert "outbound_proxy=sip:127.0.0.1:5090\\;transport=tcp\\;lr" in pjsip
+    assert "client_uri=sip:AXW-user_name=@web.c.pbx.voice.sip.google.com" in pjsip
+    assert "password=pass+word/1==" in pjsip
+    assert "webrtc=yes" in pjsip
+    assert "Dial(PJSIP/${EXTEN}@google-voice,60)" in out["extensions.conf"]
+
+
+@pytest.mark.parametrize("change", [
+    {"username": "a;b"}, {"password": ""}, {"expires": "soon"}, {"domain": "bad domain"}])
+def test_bad_sign_in_is_refused(change):
+    with pytest.raises(rc.OptionError):
+        rc.parse_sign_in({"data": {**SIGN_IN_FILE["data"], **change}})
+
+
+def test_main_reads_the_sign_in_file(tmp_path, capsys):
+    options = tmp_path / "options.json"
+    options.write_text(json.dumps({**BASE, "google_voice_mode": "web"}))
+    sign_in = tmp_path / "sign_in.json"
+    sign_in.write_text(json.dumps(SIGN_IN_FILE))
+    assert rc.main(["render", str(options), str(tmp_path), str(sign_in)]) == 0
+    assert "web app trunk" in capsys.readouterr().out
+    assert "google-voice" in (tmp_path / "pjsip.conf").read_text()
+    sign_in.unlink()
+    assert rc.main(["render", str(options), str(tmp_path), str(sign_in)]) == 0
+    assert "waiting for the Google Voice integration" in capsys.readouterr().out

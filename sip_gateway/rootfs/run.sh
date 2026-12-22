@@ -1,8 +1,18 @@
 #!/bin/sh
-# Write Asterisk's configuration from the add-on options, then run Asterisk.
+# Write Asterisk's configuration from the add-on options, start the WebSocket
+# relay when Google Voice is reached the web app's way, run Asterisk, and
+# rewrite the configuration whenever the integration renews the sign-in.
 set -e
 
-if ! python3 /usr/local/bin/render_config.py /data/options.json /etc/asterisk; then
+OPTIONS=/data/options.json
+SIGN_IN=/homeassistant/.storage/google_voice.sip_sign_in
+RENDER=/usr/local/bin/render_config.py
+
+render() {
+    python3 "$RENDER" "$OPTIONS" /etc/asterisk "$SIGN_IN"
+}
+
+if ! render; then
     echo "Fix the option above in the add-on's Configuration tab, then start it again."
     exit 1
 fi
@@ -10,4 +20,26 @@ fi
 chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk /var/spool/asterisk \
     /var/log/asterisk /var/run/asterisk 2>/dev/null || true
 
-exec asterisk -f -U asterisk -G asterisk -vv
+if [ "$(jq -r '.google_voice_mode // "off"' "$OPTIONS")" = "web" ]; then
+    RELAY_PORT="$(jq -r '.relay_port // 5090' "$OPTIONS")"
+    python3 /usr/local/bin/gv_ws_relay.py --listen "127.0.0.1:${RELAY_PORT}" \
+        --sign-in "$SIGN_IN" &
+fi
+
+asterisk -f -U asterisk -G asterisk -vv &
+ASTERISK_PID=$!
+trap 'kill "$ASTERISK_PID" 2>/dev/null; kill 0' TERM INT
+
+stamp() { stat -c %Y "$SIGN_IN" 2>/dev/null || echo none; }
+LAST="$(stamp)"
+while kill -0 "$ASTERISK_PID" 2>/dev/null; do
+    sleep 60
+    NOW="$(stamp)"
+    if [ "$NOW" != "$LAST" ]; then
+        LAST="$NOW"
+        echo "The Google Voice sign-in for calls changed, reloading."
+        render && asterisk -rx "module reload res_pjsip.so" >/dev/null \
+            && asterisk -rx "dialplan reload" >/dev/null || true
+    fi
+done
+wait "$ASTERISK_PID"

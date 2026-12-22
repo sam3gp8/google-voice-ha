@@ -48,10 +48,10 @@ def gateway():
     tmp_path = Path(tempfile.mkdtemp(prefix="gvgw", dir="/tmp"))
     started = []
 
-    def start(raw):
+    def start(raw, files=None):
         etc = tmp_path / "etc"
         etc.mkdir()
-        for name, text in rc.render(rc.parse_options(raw)).items():
+        for name, text in (files or rc.render(rc.parse_options(raw))).items():
             (etc / name).write_text(text)
         dirs = {d: tmp_path / d for d in ("lib", "spool", "run", "log")}
         for path in dirs.values():
@@ -156,3 +156,119 @@ def test_gvsip_trunk_loads_with_google_oauth(gateway):
     assert "obihai.sip.google.com" in cli("pjsip show registrations")
     # An outside number is sent to the Google Voice trunk.
     assert "PJSIP/${EXTEN}@google-voice" in cli("dialplan show outbound")
+
+
+# ------------------------------------------------- Google Voice, web app way
+
+import asyncio
+import re
+
+import json
+
+from fake_google import SERVICE_ROUTE, FakeGoogle
+from gv_ws_relay import Relay
+
+RELAY_PORT = 25090
+SIGN_IN = rc.WebSignIn(username="AXWRtest-user_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG=", password="cGFzc3dvcmQrLzEyMzQ1Ng==", domain=rc.WEB_SIP_DOMAIN,
+                       expires=2_000_000_000)
+
+
+@pytest.fixture
+def google(tmp_path):
+    """A fake Google Voice and the relay, on an event loop in a thread."""
+    sign_in_file = tmp_path / "sign_in.json"
+    sign_in_file.write_text(json.dumps({"data": {
+        "device_id": "HaGateway012", "instance_id": "3BF6BA1D-F42D-D5E9-291F-4DE970135203"}}))
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    def run(coro, timeout=15):
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout)
+
+    fake = FakeGoogle(SIGN_IN.username, SIGN_IN.password)
+    run(fake.start())
+    bridge = Relay(fake.url, "127.0.0.1", RELAY_PORT, sign_in=sign_in_file)
+    run(bridge.start())
+    fake.run = run
+    yield fake
+    run(bridge.close())
+    run(fake.close())
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+
+
+async def _wait(awaitable, timeout=15):
+    return await asyncio.wait_for(awaitable, timeout)
+
+
+def test_web_trunk_registers_and_places_calls(gateway, google):
+    opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT))
+    cli = gateway_with(gateway, opts)
+    google.run(_wait(google.registered.wait()), timeout=20)
+    assert google.origins == ["https://voice.google.com"]
+    register = [m for m in google.received if m.start.startswith("REGISTER")][-1]
+    assert register.start == f"REGISTER sip:{rc.WEB_SIP_DOMAIN} SIP/2.0"
+    assert register.values("via")[0].startswith("SIP/2.0/WSS ")
+    contact = register.values("contact")[0]
+    assert ".invalid;transport=wss" in contact
+    assert 'device-id="HaGateway012"' in contact and "reg-id=1" in contact
+    assert register.values("user-agent")[0].startswith("GoogleVoice voice.web-frontend")
+    assert register.values("route") == []
+    assert "Registered" in cli("pjsip show registrations")
+
+    caller = UA("101", "secret-101", SIP_PORT)
+    try:
+        caller.register()
+        invite = google.run(_waiter(google, "INVITE"))
+        final = caller.call("5552345678")
+        sent = google.run(_wait(_future(invite)))
+        assert sent.start == f"INVITE sip:+15552345678@{rc.WEB_SIP_DOMAIN} SIP/2.0"
+        assert sent.values("route") == [f"<{SERVICE_ROUTE}>"]
+        assert "UDP/TLS/RTP/SAVPF" in sent.body.decode()  # WebRTC audio
+        assert final.startswith("SIP/2.0 486")
+    finally:
+        caller.close()
+
+
+async def _future(future):
+    return await future
+
+
+async def _waiter(google, start):
+    return google.wait_for(start)
+
+
+def test_web_trunk_takes_calls_and_hangs_up_through_the_relay(gateway, google):
+    opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT))
+    gateway_with(gateway, opts)
+    google.run(_wait(google.registered.wait()), timeout=20)
+    phone = UA("101", "secret-101", SIP_PORT)
+    try:
+        phone.register()
+        target = re.search(r"<([^>]+)>", google.contact).group(1)
+        thread, answered = in_thread(phone.answer_call)
+        google.run(_future_call(google, google.invite(target, "call-1")))
+        thread.join()
+        bye = google.run(_bye_after(google, phone, answered["value"]))
+        assert bye.start == "BYE sip:caller@media.voice.example;transport=ws SIP/2.0"
+        assert bye.values("route") == ["<sip:rr.voice.example;transport=ws;lr>"]
+    finally:
+        phone.close()
+
+
+async def _future_call(google, invite):
+    await google.send(invite)
+
+
+async def _bye_after(google, phone, dialog):
+    waiter = google.wait_for("BYE")
+    loop = asyncio.get_running_loop()
+    final = await loop.run_in_executor(None, phone.hang_up, dialog)
+    assert final.startswith("SIP/2.0 200")
+    return await asyncio.wait_for(waiter, 10)
+
+
+def gateway_with(start, opts):
+    """Start the gateway from parsed options and the test sign-in."""
+    return start(None, files=rc.render(opts, SIGN_IN))

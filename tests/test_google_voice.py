@@ -1,4 +1,5 @@
 """Run the integration inside Home Assistant, with Google's replies faked."""
+import re
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,21 @@ INBOX = (
                  + pb.enc_msg(3, message(300, "newest")) + pb.enc_msg(3, message(200, "older"))
                  + pb.enc_str(4, "page-token"))
 )
+
+
+@pytest.fixture(autouse=True)
+def quiet_sign_in_keeper(request):
+    """Most tests don't fake the calls the sign-in keeper makes at start."""
+    if "keeper" in request.fixturenames:
+        yield
+        return
+    with patch("custom_components.google_voice.sip_sign_in.SignInKeeper.async_start"):
+        yield
+
+
+@pytest.fixture
+def keeper():
+    return None
 
 
 @pytest.fixture
@@ -367,3 +383,54 @@ async def test_call_raw_refuses_writes():
     from custom_components.google_voice.api import GoogleVoiceClient
     with pytest.raises(ValueError):
         await GoogleVoiceClient(None, None).call_raw("send_sms")
+
+
+SIGN_IN_REPLY = (
+    pb.enc_msg(1, pb.enc_varint(1, 1798094544) + pb.enc_varint(2, 999774000))
+    + pb.enc_msg(4, pb.enc_str(1, "u" * 55 + "=") + pb.enc_str(2, "p" * 24))
+)
+
+
+def sign_in_side_effect(seen):
+    async def side_effect(method, url, data):
+        fields = {n: v for n, _, v in pb.iter_fields(data)}
+        seen.append(fields)
+        if fields.get(1) == 3 and len(fields.get(2, b"")) == 12:
+            return AiohttpClientMockResponse(method, url, response=SIGN_IN_REPLY)
+        return AiohttpClientMockResponse(method, url, status=400, text="INVALID_ARGUMENT")
+    return side_effect
+
+
+async def test_sign_in_for_calls_is_saved_for_the_gateway(
+        hass, aioclient_mock, mint, hass_storage, keeper):
+    seen = []
+    aioclient_mock.post(SIP_INFO, side_effect=sign_in_side_effect(seen))
+    await loaded_entry(hass, aioclient_mock)
+    await hass.async_block_till_done()
+    saved = hass_storage["google_voice.sip_sign_in"]["data"]
+    device_id = seen[0][2].decode()
+    assert saved == {"username": "u" * 55 + "=", "password": "p" * 24,
+                     "domain": "web.c.pbx.voice.sip.google.com", "expires": 1798094544,
+                     "device_id": device_id, "instance_id": saved["instance_id"]}
+    assert re.fullmatch(r"[A-Za-z0-9]{12}", device_id)
+    assert re.fullmatch(r"[0-9A-F-]{36}", saved["instance_id"])
+
+    from custom_components.google_voice.sip_sign_in import SignInKeeper
+    entry_keeper = SignInKeeper(hass, next(iter(hass.data[DOMAIN].values())).client)
+    # Still valid for more than a day: no new request.
+    with patch("time.time", return_value=1798094544 - 2 * 86400):
+        assert (await entry_keeper.async_refresh()).username == "u" * 55 + "="
+    assert len(seen) == 1
+    # Less than a day left: renewed with the same device id and instance.
+    instance = saved["instance_id"]
+    with patch("time.time", return_value=1798094544 - 3600):
+        await entry_keeper.async_refresh()
+    assert len(seen) == 2 and seen[1][2].decode() == device_id
+    assert hass_storage["google_voice.sip_sign_in"]["data"]["instance_id"] == instance
+
+
+async def test_refused_sign_in_saves_nothing(hass, aioclient_mock, mint, hass_storage, keeper):
+    aioclient_mock.post(SIP_INFO, status=400, text="INVALID_ARGUMENT")
+    await loaded_entry(hass, aioclient_mock)
+    await hass.async_block_till_done()
+    assert "google_voice.sip_sign_in" not in hass_storage

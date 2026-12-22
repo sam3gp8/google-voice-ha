@@ -42,21 +42,39 @@ outside numbers.
 
 ## Google Voice
 
-`google_voice_mode: gvsip` signs in to Google Voice's SIP service the way
-Obihai devices did, using Asterisk's built-in Google sign-in. Outside numbers
-dialed as `5551234567`, `15551234567`, `+15551234567` or `011…` then go out on
-your Google Voice number, and calls to your number ring `ring_on_incoming`.
+`google_voice_mode` picks how the gateway reaches your Google Voice number.
 
-This is unlikely to work today:
+### web (recommended)
 
-- Google asked in 2018 that Asterisk stop using this service, and Obihai's
-  Google Voice support ended in 2024.
-- It needs an OAuth refresh token, client ID and client secret that Google
-  issued for this service. Google Voice's normal sign-in does not give you one.
+The gateway connects the way Google Voice's web app does: SIP over a WebSocket
+to `wss://web.voice.telephony.goog/websocket`, with WebRTC audio. Outside
+numbers dialed as `5551234567`, `15551234567`, `+15551234567` or `011…` go out
+on your Google Voice number, and calls to your number ring `ring_on_incoming`.
 
-If Google refuses, the log shows the registration as rejected, and nothing
-else is affected. Calls between extensions keep working.
+It needs:
 
-The Google Voice integration has a read-only action, **Google Voice: Check
-calling**, that asks Google how it offers calling to your account today. Its
-answer is what a working trunk will be built on.
+- The Google Voice integration 0.5.0 or later, signed in to the same account.
+  It fetches Google's sign-in for calls, which lasts 48 hours, renews it a day
+  before it runs out, and saves it where this add-on reads it. The add-on
+  picks up a new sign-in within a minute.
+- Calling from the web turned on for the account. **Google Voice: Check
+  calling** should list a Web device with inbound and outbound calls enabled.
+  If it doesn't, open voice.google.com once and allow the microphone.
+
+Asterisk cannot open a WebSocket itself, so a small relay inside the add-on
+carries its SIP to Google. It listens on `relay_port` (5090) on this machine
+only. It signs in the way the web app does: the same SIP domain, digest
+sign-in, Contact parameters, User-Agent and client header, the Service-Route
+Google gives for new calls, and keep-alives every two minutes. Google sees the
+gateway as one more browser with its own device id.
+
+Until the integration has saved a sign-in, the log says it is waiting and only
+calls between extensions work.
+
+### gvsip (old)
+
+Signs in to Google Voice's SIP service the way Obihai devices did, using
+Asterisk's built-in Google sign-in. It needs an OAuth refresh token, client ID
+and client secret that Google issued for that service. Google asked in 2018
+that Asterisk stop using it, and Obihai's Google Voice support ended in 2024,
+so it is unlikely to work.
