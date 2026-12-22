@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Home Assistant 2026.3 and later shows the Google Voice icon for the integration.
+- A Buy Me a Coffee link in the README and the GitHub Sponsor button.
+
 ## [0.3.2]
 
 The first version confirmed with a real Google account: signing in, reading the inbox and sending a text to a phone number.
