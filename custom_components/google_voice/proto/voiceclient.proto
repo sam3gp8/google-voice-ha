@@ -17,13 +17,10 @@ package voiceclient;
 
 // -------- api2thread/sendsms --------
 message SendSmsRequest {
-  message TransactionId { optional int64 id = 1; }
-  message TrackingData { optional string data = 1; }
   optional string text = 5;
   optional string thread_id = 6;       // to reply
   repeated string recipients = 7;      // E.164, to start a conversation
-  optional TransactionId transaction_id = 9;
-  optional TrackingData tracking_data = 11;
+  repeated int64 transaction_ids = 9;  // one random number per message
 }
 
 // -------- api2thread/list --------
