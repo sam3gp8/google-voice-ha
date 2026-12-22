@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 import voluptuous as vol
+from homeassistant.components import http
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.config_entry_oauth2_flow import HEADER_FRONTEND_BASE
+from homeassistant.helpers.network import get_url
 from homeassistant.helpers.selector import (
     TextSelector, TextSelectorConfig, TextSelectorType,
 )
@@ -18,12 +22,22 @@ from .auth import (
 )
 from .const import (
     CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_EMAIL, CONF_MASTER_TOKEN,
-    CONF_OAUTH_TOKEN, DOMAIN, EMBEDDED_SETUP_URL,
+    CONF_OAUTH_TOKEN, DOMAIN, EMBEDDED_SETUP_URL, EXTENSION_FRAGMENT,
+    EXTENSION_HELP_URL,
 )
+from .sign_in_view import async_register_view, callback_path
 
 _EMAIL = TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL))
 _SECRET = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
+# The labels are given here and not as translations. The frontend keeps the
+# translations of the version it loaded first, which left the menu blank after
+# an update until the page was refreshed.
+_BROWSER_LABEL = "Sign in with Google, using the browser extension"
+_PASTE_LABEL = "Sign in with Google, copying the cookie myself"
+_SIGN_IN_OPTIONS = {"browser": _BROWSER_LABEL, "sign_in": _PASTE_LABEL}
+
+_BROWSER_SCHEMA = vol.Schema({vol.Required(CONF_EMAIL): _EMAIL})
 _SIGN_IN_SCHEMA = vol.Schema({
     vol.Required(CONF_EMAIL): _EMAIL,
     vol.Required(CONF_OAUTH_TOKEN): _SECRET,
@@ -41,40 +55,81 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._detail = ""
+        self._email = ""
+        self._oauth_token = ""
         # The sign-in token works once. Keep what it bought, so that a later
         # failure in the same dialog can be retried without a new token.
         self._exchanged: tuple[str, str] | None = None
         self._credentials: dict[str, str] = {}
 
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
-        return self.async_show_menu(
-            step_id="user", menu_options=["sign_in", "master_token", "bearer"])
-
-    async def async_step_sign_in(self, user_input=None) -> ConfigFlowResult:
-        return await self._async_sign_in("sign_in", user_input)
+        return self.async_show_menu(step_id="user", menu_options={
+            **_SIGN_IN_OPTIONS,
+            "master_token": "Use a master token I already have",
+            "bearer": "Use a temporary access token (testing)",
+        })
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        self._email = entry_data.get(CONF_EMAIL, "")
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(self, user_input=None) -> ConfigFlowResult:
-        return await self._async_sign_in("reauth_confirm", user_input)
+        return self.async_show_menu(
+            step_id="reauth_confirm", menu_options=_SIGN_IN_OPTIONS)
 
-    async def _async_sign_in(self, step_id: str, user_input) -> ConfigFlowResult:
+    async def async_step_sign_in(self, user_input=None) -> ConfigFlowResult:
         error = None
         if user_input is not None:
-            email = user_input[CONF_EMAIL].strip().lower()
-            token = clean_oauth_token(user_input[CONF_OAUTH_TOKEN])
-            if "@" not in email:
-                error = "invalid_email"
-            else:
-                error = await self._async_exchange(email, token)
-            if not error:
-                error = await self._async_check(self._credentials)
+            self._email = user_input[CONF_EMAIL].strip().lower()
+            self._oauth_token = clean_oauth_token(user_input[CONF_OAUTH_TOKEN])
+            error = await self._async_try_sign_in()
             if not error:
                 return await self._async_finish(self._credentials)
-        elif self.source == SOURCE_REAUTH:
-            user_input = {CONF_EMAIL: self._get_reauth_entry().data.get(CONF_EMAIL, "")}
-        return self._show(step_id, _SIGN_IN_SCHEMA, user_input, error)
+        return self._show(
+            "sign_in", _SIGN_IN_SCHEMA, user_input or {CONF_EMAIL: self._email}, error)
+
+    async def async_step_browser(self, user_input=None) -> ConfigFlowResult:
+        """Ask for the account, then send the browser to Google."""
+        error = None
+        if user_input is not None:
+            self._email = user_input[CONF_EMAIL].strip().lower()
+            if "@" not in self._email:
+                error = "invalid_email"
+            elif self._exchanged == (self._email, self._oauth_token):
+                return await self.async_step_browser_finish()
+            else:
+                return await self.async_step_google()
+        return self._show(
+            "browser", _BROWSER_SCHEMA, {CONF_EMAIL: self._email}, error)
+
+    async def async_step_google(self, user_input=None) -> ConfigFlowResult:
+        """Wait on Google's page until the extension posts the token to the view."""
+        if user_input is not None:
+            self._oauth_token = clean_oauth_token(user_input[CONF_OAUTH_TOKEN])
+            return self.async_external_step_done(next_step_id="browser_finish")
+        async_register_view(self.hass)
+        request = http.current_request.get()
+        base = request.headers.get(HEADER_FRONTEND_BASE) if request else None
+        target = (base or get_url(self.hass)) + callback_path(self.flow_id)
+        return self.async_external_step(
+            step_id="google",
+            url=f"{EMBEDDED_SETUP_URL}#{EXTENSION_FRAGMENT}={quote(target, safe='')}")
+
+    async def async_step_browser_finish(self, user_input=None) -> ConfigFlowResult:
+        error = await self._async_try_sign_in()
+        if not error:
+            return await self._async_finish(self._credentials)
+        return self._show(
+            "browser", _BROWSER_SCHEMA, {CONF_EMAIL: self._email}, error)
+
+    async def _async_try_sign_in(self) -> str | None:
+        """Exchange the token and read the inbox, or return an error key."""
+        if "@" not in self._email:
+            return "invalid_email"
+        return (
+            await self._async_exchange(self._email, self._oauth_token)
+            or await self._async_check(self._credentials)
+        )
 
     async def async_step_master_token(self, user_input=None) -> ConfigFlowResult:
         error = None
@@ -109,7 +164,10 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(schema, values),
             errors={"base": error} if error else {},
             description_placeholders={
-                "signin_url": EMBEDDED_SETUP_URL, "detail": self._detail},
+                "signin_url": EMBEDDED_SETUP_URL,
+                "extension_url": EXTENSION_HELP_URL,
+                "detail": self._detail,
+            },
         )
 
     async def _async_exchange(self, email: str, token: str) -> str | None:

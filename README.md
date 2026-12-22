@@ -13,8 +13,24 @@ works too, as a custom repository of type Integration. To install by hand, copy
 configuration. Restart Home Assistant if it asks, or after installing by hand.
 
 Then go to **Settings > Devices & services > Add integration > Google Voice**,
-choose **Sign in with Google** and follow the steps. You do not need an Android
-ID.
+choose **Sign in with Google, using the browser extension** and follow the
+steps. You do not need an Android ID.
+
+## Browser extension
+
+Google hands over the sign-in as a cookie that only the browser can read. The
+extension in `browser_extension` passes it to Home Assistant. Without it, choose
+**copying the cookie myself** during setup.
+
+1. [Download this repository](https://github.com/sam3gp8/google-voice-ha/archive/refs/heads/main.zip)
+   and unzip it.
+2. Open `chrome://extensions` (`edge://extensions` in Edge) and turn on
+   **Developer mode**.
+3. Choose **Load unpacked** and pick the `browser_extension` folder.
+
+The extension only acts on a sign-in that was started from Home Assistant, and
+shows the address before it sends anything. It can read cookies for
+accounts.google.com, so remove it once you are signed in.
 
 ## Use
 
