@@ -8,7 +8,10 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+)
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
 from custom_components.google_voice import protolite as pb
@@ -223,6 +226,110 @@ async def test_sensors(hass, aioclient_mock, mint):
     latest = hass.states.get("sensor.google_voice_latest")
     assert latest.state == "newest"
     assert latest.attributes["thread_id"] == "t.new"
+    assert latest.attributes["message_event"] == "google_voice_message_received"
+
+
+def sms(message_id, timestamp, text, sender="+14155550100", kind=10, coarse=5):
+    return pb.enc_msg(3, (
+        pb.enc_str(1, message_id) + message(timestamp, text)
+        + pb.enc_msg(4, pb.enc_str(1, "Name") + pb.enc_str(2, sender))
+        + pb.enc_varint(5, kind) + pb.enc_varint(13, coarse)))
+
+
+def thread(thread_id, *messages):
+    return pb.enc_msg(1, pb.enc_str(1, thread_id) + b"".join(messages))
+
+
+ONE, TWO = "t.+14155550100", "t.+14155550101"
+HISTORY = sms("m1", 1000, "hello")
+
+
+@pytest.fixture
+async def texts(hass, aioclient_mock, mint):
+    """Start with one old text; return a function that polls a new inbox."""
+    events = async_capture_events(hass, "google_voice_message_received")
+    aioclient_mock.post(LIST, content=thread(ONE, HISTORY))
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=EMAIL, data=SAVED)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    async def poll(*threads, status=200):
+        events.clear()
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(LIST, content=b"".join(threads), status=status)
+        await hass.data[DOMAIN][entry.entry_id].async_refresh()
+        await hass.async_block_till_done()
+        return [event.data["text"] for event in events]
+
+    poll.events, poll.entry = events, entry
+    return poll
+
+
+async def test_history_is_not_reported(hass, texts):
+    assert texts.events == []
+    assert await texts(thread(ONE, HISTORY)) == []
+    await hass.config_entries.async_reload(texts.entry.entry_id)
+    await hass.async_block_till_done()
+    assert texts.events == []
+
+
+async def test_new_text_is_reported_once(texts):
+    inbox = thread(ONE, sms("m2", 2000, "lights?"), HISTORY)
+    assert await texts(inbox) == ["lights?"]
+    assert texts.events[0].data == {
+        "entry_id": texts.entry.entry_id, "message_id": "m2", "thread_id": ONE,
+        "sender": "+14155550100", "text": "lights?", "timestamp": 2000, "read": False}
+    assert await texts(inbox) == []
+
+
+async def test_texts_within_one_poll_are_all_reported_in_order(texts):
+    assert await texts(
+        thread(ONE, sms("m4", 4000, "third"), sms("m2", 2000, "first"), HISTORY),
+        thread(TWO, sms("m3", 3000, "second", "+14155550101")),
+    ) == ["first", "second", "third"]
+
+
+async def test_repeated_text_is_reported_again(texts):
+    first = sms("m2", 2000, "status")
+    assert await texts(thread(ONE, first, HISTORY)) == ["status"]
+    assert await texts(thread(ONE, sms("m3", 3000, "status"), first, HISTORY)) == ["status"]
+
+
+async def test_sent_texts_and_calls_are_not_reported(texts):
+    assert await texts(thread(
+        ONE, sms("m2", 2000, "mine", kind=11, coarse=6),
+        sms("m3", 3000, "missed call", kind=0, coarse=0), HISTORY)) == []
+
+
+async def test_old_conversation_that_resurfaces_is_not_reported(texts):
+    assert await texts(thread(TWO, sms("m0", 500, "last year"))) == []
+
+
+async def test_text_is_reported_after_a_failed_poll(texts):
+    assert await texts(status=500) == []
+    assert await texts(thread(ONE, sms("m2", 2000, "still here"), HISTORY)) == ["still here"]
+
+
+async def test_first_text_to_an_empty_inbox(hass, aioclient_mock, mint):
+    events = async_capture_events(hass, "google_voice_message_received")
+    aioclient_mock.post(LIST, content=b"")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=EMAIL, data=SAVED)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LIST, content=thread(ONE, HISTORY))
+    await hass.data[DOMAIN][entry.entry_id].async_refresh()
+    assert [event.data["text"] for event in events] == ["hello"]
+
+
+async def test_group_picture_names_its_sender(texts):
+    picture = pb.enc_msg(3, (
+        pb.enc_str(1, "m2") + message(2000, "MMS Received") + pb.enc_varint(5, 10)
+        + pb.enc_msg(15, pb.enc_str(1, "look") + pb.enc_str(5, "+14155550102"))))
+    assert await texts(thread("g.Group Message.x", picture)) == ["look"]
+    assert texts.events[0].data["sender"] == "+14155550102"
 
 
 async def test_send(hass, aioclient_mock, mint):

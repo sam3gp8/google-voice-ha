@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0]
+
+Every incoming text is reported, so automations and Jarvis do not miss one.
+
+### Added
+- A `google_voice_message_received` event for each new incoming text, with the sender, the text and the conversation. Unlike the latest message sensor, it also covers several texts that arrive within a minute and the same text sent twice. Texts you send, calls, and messages already in the inbox when Home Assistant starts are not reported.
+
 ## [0.5.0]
 
 Groundwork for calls through the SIP gateway add-on's web mode. Not yet tried against Google.

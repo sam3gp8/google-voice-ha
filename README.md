@@ -42,6 +42,12 @@ accounts.google.com, so remove it once you are signed in.
 - Two sensors show the number of unread conversations and the latest message.
   The latest message sensor has the `thread_id` as an attribute.
 
+- The `google_voice_message_received` event fires once for each new incoming
+  text, with `sender`, `text`, `thread_id`, `message_id`, `timestamp`, `read`
+  and `entry_id`. Use it instead of the latest message sensor to act on texts:
+  the sensor only shows the newest one. Texts that arrive while Home Assistant
+  is restarting are not reported.
+
 The inbox is read once a minute.
 
 ## Calls (experimental)
