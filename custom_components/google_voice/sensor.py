@@ -8,7 +8,7 @@ from .const import DOMAIN
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    coord = hass.data[DOMAIN][entry.entry_id]["coordinator"]
+    coord = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([
         UnreadCountSensor(coord, entry),
         LatestMessageSensor(coord, entry),

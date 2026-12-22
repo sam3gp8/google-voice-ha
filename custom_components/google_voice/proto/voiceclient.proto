@@ -8,69 +8,48 @@
 // Auth:      Authorization: Bearer <oauth2 token, scope .../auth/googlevoice>
 //            X-Goog-Api-Key: <first-party key embedded in APK>
 //
-// Field NUMBERS and WIRE TYPES are recovered exactly. Field NAMES are inferred
-// from call-site usage in eta.java/exh.java (the app's names are obfuscated to
-// a,b,c,...). Where a name is a guess it is marked /* inferred */.
 
 syntax = "proto2";
 package voiceclient;
 
+// The names below were checked against the web client's messages, which use the
+// same methods. Only the fields this integration reads or writes are listed.
+
 // -------- api2thread/sendsms --------
-
-// Request: proto class qai
 message SendSmsRequest {
-  optional string thread_id  = 5;  /* inferred: existing conversation id, empty for new */
-  optional string text       = 6;  /* inferred: message body */
-  repeated string recipients = 7;  /* inferred: E.164 destination numbers (new thread) */
-  repeated int64  media_ids  = 9;  /* inferred: attachment ids for MMS */
-  optional Recipient recipient = 10; // qah
-}
-
-// Recipient container: proto class qah (oneof, cases seen in code: 2=phone, 4=string)
-message Recipient {
-  optional int32 kind = 1;          // enum (qag) - recipient type
-  oneof dest {
-    PhoneNumber phone = 2;          // phe  (case b==2 -> c = phe)
-    string      raw   = 4;          // case b==4 -> c = String
-  }
-}
-
-// Response: proto class qak
-message SendSmsResponse {
-  optional string thread_id      = 2;  /* inferred */
-  optional string thread_item_id = 3;  /* inferred: id of the sent message */
-  optional int64  timestamp      = 4;  /* inferred: server send time (usec) */
-  repeated SmsStatus status      = 5;  // qax enum
+  message TransactionId { optional int64 id = 1; }
+  message TrackingData { optional string data = 1; }
+  optional string text = 5;
+  optional string thread_id = 6;       // to reply
+  repeated string recipients = 7;      // E.164, to start a conversation
+  optional TransactionId transaction_id = 9;
+  optional TrackingData tracking_data = 11;
 }
 
 // -------- api2thread/list --------
-
-// Response: proto class qab
+message ListThreadsRequest {
+  message Options { optional int32 a = 2; optional int32 b = 3; }
+  optional int32 folder = 1;           // 1 = all
+  optional int32 count_a = 2;          // web client sends 20
+  optional int32 count_b = 3;          // web client sends 15
+  optional string pagination_token = 4;
+  optional Options options = 6;
+}
 message ListThreadsResponse {
-  repeated Thread threads         = 1;  // qbe
-  optional string pagination_token = 2; /* inferred */
-  optional string b               = 3;
+  repeated Thread threads = 1;
+  optional string pagination_token = 2;
 }
-
-// Conversation/thread: proto class qbe
 message Thread {
-  optional string thread_id   = 1;
-  optional bool   read        = 2;  /* inferred */
-  repeated ThreadItem items   = 3;  // qav  (individual sms/voicemail entries)
-  optional string snippet     = 4;  /* inferred */
-  repeated Participant people = 5;  // pzu
-  repeated int32  labels      = 6;  // enum folder/label ids
-  optional string h           = 7;
-  repeated string i           = 9;
+  optional string id = 1;
+  optional bool read = 2;              // absent when unread
+  repeated Message messages = 3;
 }
-
-// Placeholders for nested messages that need their own descriptor decode
-// (run tools/decode_info.py qav pzu phe qag qax to fill these in):
-message ThreadItem  { /* qav  - a single SMS / MMS / voicemail entry */ }
-message Participant { /* pzu  - contact/phone on the thread */ }
-message PhoneNumber { /* phe  - E.164 + display metadata */ }
-
-enum SmsStatus { /* qax */ UNKNOWN_STATUS = 0; }
+message Message {
+  message Mms { optional string text = 1; }
+  optional int64 timestamp = 2;
+  optional string text = 10;
+  optional Mms mms = 15;
+}
 
 // -------- recordings/get (voicemail audio) --------
 // Bound in exh.java as Uri "voiceclient/recordings/get".

@@ -2,24 +2,71 @@
   "config": {
     "step": {
       "user": {
-        "title": "Google Voice sign-in",
-        "description": "{detail}\n\n1. Open {signin_url} in a browser and sign in with the Google account that has Voice.\n2. After sign-in the page will look blank/stuck — that's expected. Open your browser cookies for accounts.google.com and copy the value of the **oauth_token** cookie (starts with `oauth2_4/`).\n3. Paste your email and that token below. The integration exchanges it for a long-lived credential and refreshes access automatically — you only do this once.\n\n(Advanced/testing: leave email + token blank and paste a ready bearer token instead.)",
+        "title": "Google Voice",
+        "description": "Choose how to sign in. If you are not sure, use the first option.",
+        "menu_options": {
+          "sign_in": "Sign in with Google",
+          "master_token": "Use a master token I already have",
+          "bearer": "Use a temporary access token (testing)"
+        }
+      },
+      "sign_in": {
+        "title": "Sign in with Google",
+        "description": "1. Open {signin_url} in a private browser window and sign in with the Google account that has Voice.\n2. Click **I agree** if Google asks. The page may then load forever. That is expected.\n3. Open the browser's developer tools (F12). Under **Application** (Chrome, Edge) or **Storage** (Firefox), open the cookies for accounts.google.com and copy the value of **oauth_token**.\n4. Paste it below. It works only once and expires quickly, so submit it right away.\n\nYou do not need an Android ID. The integration creates one.",
         "data": {
           "email": "Google account email",
-          "oauth_token": "One-time sign-in token (oauth2_4/...)",
-          "auth_token": "Bearer token (testing only, expires ~1h)",
-          "master_token": "Master token (aas_et..., reusable — from mint_bearer.py)",
-          "android_id": "Android ID (the one printed with the master token)"
+          "oauth_token": "Value of the oauth_token cookie"
+        },
+        "data_description": {
+          "email": "The full address, including the part after the @.",
+          "oauth_token": "Usually starts with oauth2_4/"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Google Voice again",
+        "description": "Google no longer accepts the saved sign-in.\n\n1. Open {signin_url} in a private browser window and sign in with the Google account that has Voice.\n2. Click **I agree** if Google asks. The page may then load forever. That is expected.\n3. Open the browser's developer tools (F12). Under **Application** (Chrome, Edge) or **Storage** (Firefox), open the cookies for accounts.google.com and copy the value of **oauth_token**.\n4. Paste it below. It works only once and expires quickly, so submit it right away.",
+        "data": {
+          "email": "Google account email",
+          "oauth_token": "Value of the oauth_token cookie"
+        },
+        "data_description": {
+          "email": "The full address, including the part after the @.",
+          "oauth_token": "Usually starts with oauth2_4/"
+        }
+      },
+      "master_token": {
+        "title": "Use a master token",
+        "description": "For a master token made earlier with gpsoauth. It only works with the Android ID it was made with.",
+        "data": {
+          "email": "Google account email",
+          "master_token": "Master token",
+          "android_id": "Android ID"
+        },
+        "data_description": {
+          "email": "The full address, including the part after the @.",
+          "master_token": "Usually starts with aas_et/",
+          "android_id": "The ID that was used to make the token, up to 16 characters, 0-9 and a-f."
+        }
+      },
+      "bearer": {
+        "title": "Use a temporary access token",
+        "description": "For testing only. The integration stops working when the token expires, usually after an hour.",
+        "data": {
+          "auth_token": "Access token"
         }
       }
     },
     "error": {
-      "need_signin": "Enter your email and the one-time sign-in token (or a bearer token for testing).",
-      "auth": "Sign-in exchange failed. The token may be expired (they're single-use — grab a fresh one) or the account hit a security challenge. See the README.",
-      "cannot_connect": "Authenticated, but the Google Voice API could not be reached."
+      "invalid_email": "Enter the full email address, including the part after the @.",
+      "invalid_android_id": "An Android ID has up to 16 characters, using only 0-9 and a-f.",
+      "exchange_refused": "Google refused the sign-in token ({detail}). Each token works once, so get a new one and try again.",
+      "voice_refused": "Google refused access to Google Voice ({detail}).",
+      "cannot_connect": "Google Voice did not answer as expected: {detail}"
     },
     "abort": {
-      "already_configured": "This Google account is already set up."
+      "already_configured": "This Google account is already set up.",
+      "reauth_successful": "You are signed in again.",
+      "wrong_account": "That is a different Google account. Sign in with the one this entry was set up for."
     }
   }
 }

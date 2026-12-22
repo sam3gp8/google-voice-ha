@@ -1,114 +1,123 @@
-"""Self-contained auth for the Google Voice voiceclient API.
+"""Google sign-in for the Voice API, built on gpsoauth.
 
-The whole gpsoauth chain runs inside the integration. The only thing a user ever
-supplies is a one-time sign-in token; everything below is automatic and persisted.
+1. exchange_oauth_token() runs once, in the config flow. It turns the one-time
+   oauth_token cookie from Google's EmbeddedSetup page into a long-lived master
+   token.
+2. TokenProvider mints a short-lived bearer from the master token whenever one
+   is needed, and caches it in memory.
 
-Flow
-----
-1. exchange_oauth_token(email, oauth_token)  [one time, in the config flow]
-       oauth_token (oauth2_4/... grabbed from the EmbeddedSetup sign-in page)
-       --gpsoauth.exchange_token-->  master_token (aas_et/...)
-   The master token is long-lived and stored in the config entry.
+A master token belongs to the android_id it was issued for, so the two are
+always stored together. The integration generates the id; it does not have to
+come from a real phone.
 
-2. TokenProvider.async_get()  [every refresh, background]
-       master_token --gpsoauth.perform_oauth(scope=googlevoice)--> bearer (~1h)
-   Bearers are cached in memory and re-minted before expiry.
-
-The android_id is generated once and persisted with the entry so refreshes are
-stable. CLIENT_SIG is baked in (const), so no manual key handling.
-
-Risk note (unchanged): the googlevoice scope is first-party; a brand-new account
-+ android_id may hit a security challenge on first mint, and heavy non-GMS use of
-a first-party scope can get the account locked. Use a dedicated account.
+Risk note: the googlevoice scope is first-party. Google may challenge a new
+device id, and heavy use outside the official app can get an account locked.
 """
 from __future__ import annotations
 
-import logging
+import re
 import secrets
 import time
+from urllib.parse import unquote
 
+import gpsoauth
+import requests
+
+from .api import GoogleVoiceError
 from .const import AUTH_SCOPE, CLIENT_PACKAGE, CLIENT_SIG
 
-_LOGGER = logging.getLogger(__name__)
+_BEARER_LIFETIME = 3600
+_EXPIRY_MARGIN = 120
 
 
-class AuthError(Exception):
-    """Raised when a token cannot be obtained."""
+class AuthError(GoogleVoiceError):
+    """Google refused the credentials.
+
+    Only Google's error code is kept. The full response can hold tokens, so it
+    must not reach the log or the UI.
+    """
 
 
 def generate_android_id() -> str:
-    """A random 64-bit device id (hex). gpsoauth accepts this; persist it."""
+    """Return a random 64-bit device id as 16 hex digits."""
     return format(secrets.randbits(64), "016x")
 
 
-def exchange_oauth_token(email: str, oauth_token: str, android_id: str) -> str:
-    """One-time: turn the sign-in oauth_token into a long-lived master token.
+def normalize_android_id(value: str) -> str | None:
+    """Return the id as 16 lower-case hex digits, or None if it is not one."""
+    value = value.strip().lower().removeprefix("0x")
+    return value.zfill(16) if re.fullmatch(r"[0-9a-f]{1,16}", value) else None
 
-    Blocking (uses requests via gpsoauth) — call from an executor.
-    Returns the master token (aas_et/...).
-    """
+
+def clean_oauth_token(value: str) -> str:
+    """Strip what tends to come along when a cookie is copied from a browser."""
+    value = value.strip().removeprefix("oauth_token=").strip(" ;\"'")
+    return unquote(value)
+
+
+def exchange_oauth_token(email: str, oauth_token: str, android_id: str) -> str:
+    """Trade the one-time sign-in token for a master token. Blocking."""
+    response = _call_google(gpsoauth.exchange_token, email, oauth_token, android_id)
+    return _require(response, "Token")
+
+
+def _call_google(func, *args, **kwargs) -> dict[str, str]:
     try:
-        import gpsoauth
-    except ImportError as err:  # pragma: no cover
-        raise AuthError("gpsoauth not installed") from err
-    res = gpsoauth.exchange_token(email, oauth_token, android_id)
-    master = res.get("Token")
-    if not master:
-        # Surface Google's actual reason. Common values:
-        #   BadAuthentication  -> token already used (single-use!) or malformed
-        #   NeedsBrowser       -> interactive approval required; res["Url"] is the
-        #                         link to open, then retry with a NEW token
-        #   Error / ErrorDetail-> other server-side rejection
-        err = res.get("Error", "Unknown")
-        detail = res.get("ErrorDetail") or res.get("Url") or ""
-        _LOGGER.error("gpsoauth exchange_token failed: %s", res)
-        raise AuthError(f"{err} {detail}".strip())
-    return master
+        return func(*args, **kwargs)
+    except requests.RequestException as err:
+        raise GoogleVoiceError(
+            f"Could not reach Google sign-in ({type(err).__name__})"
+        ) from err
+
+
+def _require(response: dict[str, str], key: str) -> str:
+    if value := response.get(key):
+        return value
+    raise AuthError(response.get("Error") or "no error code given")
 
 
 class TokenProvider:
-    """Yields a valid googlevoice-scoped bearer, refreshing from the master token."""
+    """Supply a valid bearer token, minting a new one when needed."""
 
     def __init__(self, hass, *, email: str | None = None,
                  master_token: str | None = None, android_id: str | None = None,
-                 static_token: str | None = None):
+                 static_token: str | None = None) -> None:
         self._hass = hass
         self._email = email
         self._master_token = master_token
         self._android_id = android_id
-        self._static = static_token
-        self._cached: str | None = static_token
-        self._expiry: float = time.time() + 3600 if static_token else 0.0
+        self._static_token = static_token
+        self._cached: str | None = None
+        self._expiry = 0.0
+
+    @property
+    def can_refresh(self) -> bool:
+        """Whether a rejected bearer can be replaced."""
+        return self._static_token is None
+
+    def invalidate(self) -> None:
+        """Forget the cached bearer, so the next call mints a new one."""
+        self._cached = None
 
     async def async_get(self) -> str:
-        if self._cached and time.time() < self._expiry - 120:
+        if self._static_token:
+            return self._static_token
+        if self._cached and time.time() < self._expiry - _EXPIRY_MARGIN:
             return self._cached
-        if self._static:
-            if time.time() >= self._expiry:
-                raise AuthError("Pasted bearer token expired; reconfigure.")
-            return self._static
-        token = await self._hass.async_add_executor_job(self._mint)
-        self._cached = token
-        self._expiry = time.time() + 3600
-        return token
+        self._cached = await self._hass.async_add_executor_job(self._mint)
+        self._expiry = time.time() + _BEARER_LIFETIME
+        return self._cached
 
     def _mint(self) -> str:
-        """Blocking master-token -> scoped bearer exchange. Runs in executor."""
-        try:
-            import gpsoauth
-        except ImportError as err:  # pragma: no cover
-            raise AuthError("gpsoauth not installed") from err
-        if not (self._master_token and self._android_id):
-            raise AuthError("master_token + android_id required")
-        res = gpsoauth.perform_oauth(
-            email=self._email or "",
-            master_token=self._master_token,
-            android_id=self._android_id,
+        if not (self._email and self._master_token and self._android_id):
+            raise AuthError("incomplete saved sign-in")
+        response = _call_google(
+            gpsoauth.perform_oauth,
+            self._email,
+            self._master_token,
+            self._android_id,
             service=AUTH_SCOPE,
             app=CLIENT_PACKAGE,
             client_sig=CLIENT_SIG,
         )
-        token = res.get("Auth")
-        if not token:
-            raise AuthError(f"gpsoauth returned no Auth token: {res}")
-        return token
+        return _require(response, "Auth")
