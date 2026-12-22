@@ -59,6 +59,8 @@ async def async_send_sms(hass: HomeAssistant, message: str, *,
     try:
         await coordinator.client.send_sms(
             message, thread_id=thread_id, recipient=recipient)
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
     except GoogleVoiceError as err:
         raise HomeAssistantError(f"Google Voice did not send the message: {err}") from err
 

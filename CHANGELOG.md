@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2]
+
+### Fixed
+- Google refused every message with HTTP 400, `INVALID_ARGUMENT`, because the message number was sent in the wrong form.
+- Phone numbers work with or without `+1`, spaces and dashes.
+- The latest message sensor shows the text of a picture message, not "MMS Received".
+
 ## [0.3.1]
 
 Reload the browser extension after updating, it changed too.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import re
 import secrets
 from dataclasses import dataclass, field
 
@@ -100,16 +101,17 @@ class GoogleVoiceClient:
     # ---- api2thread/sendsms ----
     async def send_sms(self, text: str, *, thread_id: str | None = None,
                        recipient: str | None = None) -> None:
-        """Send an SMS to a thread_id (reply) or a recipient (E.164 number)."""
+        """Send an SMS to a thread_id (reply) or a recipient (phone number)."""
         if bool(thread_id) == bool(recipient):
             raise ValueError("Give either thread_id or recipient")
         body = pb.enc_str(5, text)
         if thread_id:
             body += pb.enc_str(6, thread_id)
         if recipient:
-            body += pb.enc_str(7, recipient)
-        body += pb.enc_msg(9, pb.enc_varint(1, secrets.randbelow(10**14)))
-        body += pb.enc_msg(11, pb.enc_str(1, "!"))
+            body += pb.enc_str(7, normalize_number(recipient))
+        # A plain integer, not a message: web clients send JSON, where the two
+        # look the same.
+        body += pb.enc_varint(9, secrets.randbelow(10**14))
         await self._rpc("send_sms", body)
 
     async def mark_all_read(self) -> None:
@@ -121,6 +123,23 @@ class GoogleVoiceClient:
             if number == 1 and wire == pb.WIRE_LEN:
                 return value
         return b""
+
+
+def normalize_number(value: str) -> str:
+    """Return the number in the +15551234567 form Google expects.
+
+    A number without a country code is taken as US or Canadian, the countries
+    personal Google Voice numbers come from. Raises ValueError if it is not a
+    phone number.
+    """
+    digits = re.sub(r"[\s().-]", "", value)
+    if re.fullmatch(r"\+[1-9]\d{6,14}", digits):
+        return digits
+    if re.fullmatch(r"1?[2-9]\d{9}", digits):
+        return "+1" + digits[-10:]
+    if re.fullmatch(r"\d{5,6}", digits):  # short code
+        return digits
+    raise ValueError(f"{value} is not a phone number. Use the form +15551234567")
 
 
 def _text(value: bytes) -> str:
@@ -164,4 +183,5 @@ def _parse_message(raw: bytes) -> tuple[int, str]:
             for sub_number, _, sub_value in pb.iter_fields(value):
                 if sub_number == 1:
                     mms_text = _text(sub_value)
-    return timestamp, text or mms_text
+    # For a picture message, text is only a label such as "MMS Received".
+    return timestamp, mms_text or text

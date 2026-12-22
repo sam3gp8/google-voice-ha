@@ -10,6 +10,7 @@ from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.google_voice import protolite as pb
+from custom_components.google_voice.api import normalize_number
 from custom_components.google_voice.auth import clean_oauth_token, normalize_android_id
 from custom_components.google_voice.const import API_BASE, DOMAIN, RPC
 
@@ -211,9 +212,11 @@ async def test_send(hass, aioclient_mock, mint):
     await loaded_entry(hass, aioclient_mock)
     aioclient_mock.post(SEND, content=b"")
     await hass.services.async_call(
-        "notify", DOMAIN, {"message": "hi", "target": ["+15550100"]}, blocking=True)
+        "notify", DOMAIN, {"message": "hi", "target": [4155550100]}, blocking=True)
     sent = {n: v for n, _, v in pb.iter_fields(aioclient_mock.mock_calls[-1][2])}
-    assert (sent[5], sent.get(6), sent[7]) == (b"hi", None, b"+15550100")
+    assert (sent[5], sent.get(6), sent[7]) == (b"hi", None, b"+14155550100")
+    assert set(sent) == {5, 7, 9}
+    assert isinstance(sent[9], int)
     await hass.services.async_call(
         DOMAIN, "send_sms", {"message": "yo", "thread_id": "t.new"}, blocking=True)
     sent = {n: v for n, _, v in pb.iter_fields(aioclient_mock.mock_calls[-1][2])}
@@ -223,7 +226,7 @@ async def test_send(hass, aioclient_mock, mint):
 async def test_send_failure_and_unloaded(hass, aioclient_mock, mint):
     entry = await loaded_entry(hass, aioclient_mock)
     aioclient_mock.post(SEND, status=500)
-    call = (DOMAIN, "send_sms", {"message": "hi", "recipient": "+15550100"})
+    call = (DOMAIN, "send_sms", {"message": "hi", "recipient": "+14155550100"})
     with pytest.raises(HomeAssistantError, match="HTTP 500"):
         await hass.services.async_call(*call, blocking=True)
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -256,6 +259,20 @@ async def test_rejected_bearer_is_renewed_then_reauth(hass, aioclient_mock, mint
 
 async def test_setup_without_entry(hass):
     assert await async_setup_component(hass, DOMAIN, {})
+
+
+@pytest.mark.parametrize("value", [
+    "+14155550100", "14155550100", "4155550100", "(415) 555-0100", "+1 415-555-0100"])
+def test_normalize_number(value):
+    assert normalize_number(value) == "+14155550100"
+
+
+def test_normalize_other_numbers():
+    assert normalize_number("+442079460000") == "+442079460000"
+    assert normalize_number("72727") == "72727"
+    for value in ("", "Sam", "555-0100"):
+        with pytest.raises(ValueError):
+            normalize_number(value)
 
 
 def test_cleaning():
