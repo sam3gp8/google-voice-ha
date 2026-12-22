@@ -321,10 +321,8 @@ def _gvsip(opts: Options) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tls",
         "disallow=all",
-        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
-        # which needs a codec module the Asterisk build may not have.
-        "allow=ulaw,opus",
-        "codec_prefs_incoming_offer=prefer: configured",
+        # Google offers Opus only. Asterisk converts it for phones that lack it.
+        "allow=opus,ulaw",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -381,10 +379,8 @@ def _web(opts: Options, sign_in: WebSignIn) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tcp",
         "disallow=all",
-        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
-        # which needs a codec module the Asterisk build may not have.
-        "allow=ulaw,opus",
-        "codec_prefs_incoming_offer=prefer: configured",
+        # Google offers Opus only. Asterisk converts it for phones that lack it.
+        "allow=opus,ulaw",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -511,6 +507,10 @@ load => codec_alaw.so
 load => codec_a_mu.so
 load => codec_g722.so
 load => codec_resample.so
+; Google Voice's calls carry Opus only, and phones mostly speak ulaw or G.722,
+; so Asterisk has to convert between them.
+load => res_format_attr_opus.so
+load => codec_opus_open_source.so
 load => format_pcm.so
 ; Dialplan
 load => pbx_config.so

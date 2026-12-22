@@ -13,12 +13,14 @@ from gv_ws_relay import parse
 REALM = "web.c.pbx.voice.sip.google.com"
 SERVICE_ROUTE = "sip:203.0.113.5:443;transport=udp;lr;uri-econt=test"
 
-# A WebRTC offer such as Google's: ICE, DTLS and rtcp-mux.
+# A WebRTC offer such as Google's: Opus only, ICE, DTLS and rtcp-mux. Sam's
+# first incoming call showed that Google's calls carry Opus and nothing else.
 WEBRTC_SDP = (
     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
     "a=group:BUNDLE 0\r\n"
-    "m=audio 49170 UDP/TLS/RTP/SAVPF 0\r\n"
-    "a=mid:0\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\na=rtcp-mux\r\n"
+    "m=audio 49170 UDP/TLS/RTP/SAVPF 111\r\n"
+    "a=mid:0\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n"
+    "a=sendrecv\r\na=rtcp-mux\r\n"
     "a=ice-ufrag:abcd\r\na=ice-pwd:abcdefghijklmnopqrstuvwx\r\n"
     "a=fingerprint:sha-256 " + ":".join(["AB"] * 32) + "\r\n"
     "a=setup:actpass\r\n"

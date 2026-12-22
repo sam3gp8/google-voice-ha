@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0]
+
+### Fixed
+- Incoming Google Voice calls dropped when answered, with "Unable to find a codec translation path: (ulaw) -> (opus)". Google's calls carry Opus only, and Alpine's Asterisk can't convert Opus. The add-on now uses Ubuntu 24.04's Asterisk 20, which can, and converts Opus for phones that only speak ulaw or G.722.
+
+### Changed
+- The add-on is built on Ubuntu 24.04 instead of Alpine. The first build takes a few minutes longer.
+
 ## [0.2.1]
 
 ### Added
