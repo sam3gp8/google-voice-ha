@@ -324,6 +324,14 @@ async def test_first_text_to_an_empty_inbox(hass, aioclient_mock, mint):
     assert [event.data["text"] for event in events] == ["hello"]
 
 
+async def test_unreadable_sender_does_not_hide_the_text(texts):
+    odd = pb.enc_msg(3, (
+        pb.enc_varint(1, 7) + message(2000, "hi") + pb.enc_varint(4, 7)
+        + pb.enc_varint(5, 10)))
+    assert await texts(thread(ONE, odd, HISTORY)) == ["hi"]
+    assert texts.events[0].data["sender"] == ""
+
+
 async def test_group_picture_names_its_sender(texts):
     picture = pb.enc_msg(3, (
         pb.enc_str(1, "m2") + message(2000, "MMS Received") + pb.enc_varint(5, 10)

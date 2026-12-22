@@ -40,7 +40,9 @@ accounts.google.com, so remove it once you are signed in.
   `+15551234567`, or `data.thread_id` to reply to a conversation.
 - `google_voice.send_sms`: takes `message` and either `recipient` or `thread_id`.
 - Two sensors show the number of unread conversations and the latest message.
-  The latest message sensor has the `thread_id` as an attribute.
+  The latest message sensor has the `thread_id` as an attribute, and
+  `message_event`, the name of the event below. Jarvis reads `message_event` to
+  know that it should use the event and not the sensor.
 
 - The `google_voice_message_received` event fires once for each new incoming
   text, with `sender`, `text`, `thread_id`, `message_id`, `timestamp`, `read`

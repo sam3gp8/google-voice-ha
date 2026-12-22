@@ -108,7 +108,7 @@ class GoogleVoiceClient:
         raw = await self._rpc("thread_list", body)
         try:
             return _parse_list(raw)
-        except (IndexError, TypeError, ValueError, AttributeError) as err:
+        except (IndexError, ValueError, AttributeError) as err:
             raise GoogleVoiceError("Google Voice sent a reply that could not be read") from err
 
     # ---- api2thread/sendsms ----
@@ -195,8 +195,8 @@ def _parse_thread(raw: bytes) -> ThreadItem:
 def _parse_message(raw: bytes) -> Message:
     message = Message()
     mms_text = mms_sender = ""
-    for number, _, value in pb.iter_fields(raw):
-        if number == 1:
+    for number, wire, value in pb.iter_fields(raw):
+        if number == 1 and wire == pb.WIRE_LEN:
             message.message_id = _text(value)
         elif number == 2:
             message.timestamp = value
@@ -218,7 +218,14 @@ def _parse_message(raw: bytes) -> Message:
 
 
 def _string_field(raw: bytes, wanted: int) -> str:
-    for number, wire, value in pb.iter_fields(raw):
-        if number == wanted and wire == pb.WIRE_LEN:
-            return _text(value)
+    """Return a string inside a nested message, or "" if it is not there.
+
+    Never raises: an odd sender must not stop the inbox from loading.
+    """
+    try:
+        for number, wire, value in pb.iter_fields(raw):
+            if number == wanted and wire == pb.WIRE_LEN:
+                return _text(value)
+    except (IndexError, TypeError, ValueError):
+        pass
     return ""
