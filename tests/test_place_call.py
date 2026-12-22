@@ -1,6 +1,7 @@
 """google_voice.place_call, with the SIP gateway add-on faked."""
 import io
 import wave
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -40,8 +41,10 @@ class Voice(tts.TextToSpeechEntity):
 
 
 @pytest.fixture
-async def voice(hass):
-    await async_setup_component(hass, "tts", {})
+async def voice(hass, tmp_path):
+    # Its own cache, or a message said in an earlier run would not be said again.
+    with patch("homeassistant.components.tts._init_tts_cache_dir", return_value=str(tmp_path)):
+        await async_setup_component(hass, "tts", {})
     entity = Voice()
     await hass.data[tts.DATA_COMPONENT].async_add_entities([entity])
     await async_setup_component(hass, DOMAIN, {})
