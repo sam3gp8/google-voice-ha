@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0
+## [0.3.0]
 
 Google accepts the sign-in. Reading the inbox and sending are not yet confirmed with a real account.
 
@@ -14,7 +14,7 @@ Google accepts the sign-in. Reading the inbox and sending are not yet confirmed 
 - Google Voice refused every request with HTTP 403, "Requests from this Android client application are blocked".
 - The sign-in choices had no text after updating from an older version.
 
-## 0.2.0
+## [0.2.0]
 
 Sign-in and sending have only been tested with simulated Google replies, not yet with a real Google account.
 

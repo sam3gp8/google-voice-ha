@@ -46,3 +46,9 @@ The inbox is read once a minute. Calls are not supported.
 
     pip install pytest-homeassistant-custom-component gpsoauth
     pytest
+
+## Releases
+
+Merging to `main` publishes a release when `version` in `manifest.json` has no
+release yet. The notes come from the `## [version]` section of `CHANGELOG.md`,
+and the release fails if there is none.
