@@ -35,6 +35,21 @@ INBOX = (
 )
 
 
+@pytest.fixture(autouse=True)
+def quiet_sign_in_keeper(request):
+    """Most tests don't fake the calls the sign-in keeper makes at start."""
+    if "keeper" in request.fixturenames:
+        yield
+        return
+    with patch("custom_components.google_voice.sip_sign_in.SignInKeeper.async_start"):
+        yield
+
+
+@pytest.fixture
+def keeper():
+    return None
+
+
 @pytest.fixture
 def exchange():
     with patch("gpsoauth.exchange_token", return_value={"Token": "aas_et/m"}) as mock:
@@ -367,3 +382,35 @@ async def test_call_raw_refuses_writes():
     from custom_components.google_voice.api import GoogleVoiceClient
     with pytest.raises(ValueError):
         await GoogleVoiceClient(None, None).call_raw("send_sms")
+
+
+SIGN_IN_REPLY = (
+    pb.enc_msg(1, pb.enc_varint(1, 1798094544) + pb.enc_varint(2, 999774000))
+    + pb.enc_msg(4, pb.enc_str(1, "u" * 48) + pb.enc_str(2, "p" * 24))
+)
+
+
+async def test_sign_in_for_calls_is_saved_for_the_gateway(
+        hass, aioclient_mock, mint, hass_storage, keeper):
+    aioclient_mock.post(ACCOUNT, side_effect=reply_to(pb.enc_varint(2, 1), ACCOUNT_REPLY))
+    accepted = pb.enc_varint(1, 3) + pb.enc_str(2, DEVICE_ID)
+    aioclient_mock.post(SIP_INFO, side_effect=reply_to(accepted, SIGN_IN_REPLY))
+    await loaded_entry(hass, aioclient_mock)
+    await hass.async_block_till_done()
+    saved = hass_storage["google_voice.sip_sign_in"]["data"]
+    assert saved == {"username": "u" * 48, "password": "p" * 24,
+                     "domain": "web.c.pbx.voice.sip.google.com", "expires": 1798094544}
+    calls = len(aioclient_mock.mock_calls)
+    # Still valid for more than a day: no new request.
+    from custom_components.google_voice.sip_sign_in import SignInKeeper
+    entry_keeper = SignInKeeper(hass, next(iter(hass.data[DOMAIN].values())).client)
+    with patch("time.time", return_value=1798094544 - 2 * 86400):
+        assert (await entry_keeper.async_refresh()).username == "u" * 48
+    assert len(aioclient_mock.mock_calls) == calls
+
+
+async def test_no_web_device_saves_nothing(hass, aioclient_mock, mint, hass_storage, keeper):
+    aioclient_mock.post(ACCOUNT, content=pb.enc_msg(1, pb.enc_str(1, "+15552349609")))
+    await loaded_entry(hass, aioclient_mock)
+    await hass.async_block_till_done()
+    assert "google_voice.sip_sign_in" not in hass_storage

@@ -1,5 +1,5 @@
 name: Google Voice SIP gateway
-version: "0.1.0"
+version: "0.2.0"
 slug: gv_sip_gateway
 description: >-
   A SIP server for your phones, Home Assistant and Jarvis, with an experimental
@@ -14,6 +14,10 @@ startup: services
 boot: auto
 # Calls carry their audio on a range of UDP ports, which needs the host network.
 host_network: true
+# Read-only, for the sign-in for calls that the Google Voice integration keeps
+# in .storage/google_voice.sip_sign_in.
+map:
+  - homeassistant_config:ro
 options:
   sip_port: 5070
   rtp_start: 10000
@@ -38,7 +42,8 @@ schema:
   home_assistant_extension: match(^[1-9][0-9]{1,5}$)?
   home_assistant_host: str?
   home_assistant_port: port?
-  google_voice_mode: list(off|gvsip)
+  google_voice_mode: list(off|web|gvsip)
+  relay_port: port?
   google_voice_number: str?
   google_refresh_token: password?
   google_oauth_client_id: str?

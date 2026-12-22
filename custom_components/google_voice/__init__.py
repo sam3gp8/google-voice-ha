@@ -17,6 +17,7 @@ from .const import (
     CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_EMAIL, CONF_MASTER_TOKEN, DOMAIN,
 )
 from .coordinator import GoogleVoiceCoordinator
+from .sip_sign_in import SignInKeeper
 
 PLATFORMS = [Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -90,6 +91,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Google's sign-in for calls, for the SIP gateway add-on. Read-only.
+    keeper = SignInKeeper(hass, client)
+    entry.async_on_unload(keeper.async_stop)
+    entry.async_create_background_task(hass, keeper.async_start(), "google_voice_sip_sign_in")
     return True
 
 

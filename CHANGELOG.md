@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0]
+
+Groundwork for calls through the SIP gateway add-on's web mode. Not yet tried against Google.
+
+### Added
+- The integration fetches Google's sign-in for calls, the way Google Voice's web app does, and keeps it in Home Assistant's private storage for the SIP gateway add-on. It lasts 48 hours and is renewed a day before it runs out. It needs a browser set up for calls on the account. Nothing is fetched or saved without one.
+
 ## [0.4.2]
 
 Check calling asks Google the right way and shows more.

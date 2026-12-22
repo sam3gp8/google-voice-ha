@@ -159,3 +159,45 @@ class UA:
                 self._answer(data, reply)
                 return headers
         raise TimeoutError("no call arrived")
+
+    def answer_call(self, timeout: float = 10.0) -> dict[str, str]:
+        """Answer the next incoming call and wait for its ACK."""
+        deadline = time.monotonic() + timeout
+        dialog: dict[str, str] | None = None
+        while time.monotonic() < deadline:
+            try:
+                data, _ = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            first, headers, _ = parse(data)
+            if first.startswith("OPTIONS"):
+                self._answer(data, "200 OK")
+            elif first.startswith("INVITE") and dialog is None:
+                port = int((re.search(r"rport=(\d+)", headers["via"])
+                            or re.search(r":(\d+)", headers["via"])).group(1))
+                ok = (
+                    f"SIP/2.0 200 OK\r\nVia: {headers['via']}\r\nFrom: {headers['from']}\r\n"
+                    f"To: {headers['to']};tag={self.tag}\r\nCall-ID: {headers['call-id']}\r\n"
+                    f"CSeq: {headers['cseq']}\r\n"
+                    f"Contact: <sip:{self.user}@127.0.0.1:{self.port}>\r\n"
+                    f"Content-Type: application/sdp\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}")
+                self.sock.sendto(ok.encode(), ("127.0.0.1", port))
+                dialog = {
+                    "call_id": headers["call-id"], "local": f"{headers['to']};tag={self.tag}",
+                    "remote": headers["from"],
+                    "target": re.search(r"<([^>]+)>", headers["contact"]).group(1),
+                }
+            elif first.startswith("ACK") and dialog:
+                return dialog
+        raise TimeoutError("no call to answer")
+
+    def hang_up(self, dialog: dict[str, str]) -> str:
+        """Send BYE in an answered call and return the final response."""
+        self.cseq += 1
+        branch = "z9hG4bK" + secrets.token_hex(6)
+        self._send(
+            f"BYE {dialog['target']} SIP/2.0\r\n"
+            f"Via: SIP/2.0/UDP 127.0.0.1:{self.port};branch={branch};rport\r\n"
+            f"Max-Forwards: 70\r\nFrom: {dialog['local']}\r\nTo: {dialog['remote']}\r\n"
+            f"Call-ID: {dialog['call_id']}\r\nCSeq: {self.cseq} BYE\r\nContent-Length: 0\r\n\r\n")
+        return self._wait_final()[0]

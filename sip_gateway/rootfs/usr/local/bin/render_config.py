@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Write Asterisk's configuration from the add-on's options.
 
-Usage: render_config.py OPTIONS_JSON OUTPUT_DIR
+Usage: render_config.py OPTIONS_JSON OUTPUT_DIR [CALL_SIGN_IN_JSON]
+
+CALL_SIGN_IN_JSON is the file the Google Voice integration keeps up to date
+with Google's sign-in for calls (google_voice_mode: web).
 
 Only the standard library is used, so the script runs in the add-on image and
 in tests alike. Every option is checked before anything is written, because a
@@ -22,6 +25,10 @@ from pathlib import Path
 GVSIP_REGISTRAR = "obihai.sip.google.com"
 GVSIP_PROXY = "obihai.telephony.goog:5061"
 GOOGLE_STUN = "stun.l.google.com:19302"
+# Google Voice's web app: SIP over a WebSocket, reached through gv_ws_relay.py.
+# The web app registers as sip:...@web.c.pbx.voice.sip.google.com, sent over
+# wss://web.voice.telephony.goog/websocket (captured from voice.google.com).
+WEB_SIP_DOMAIN = "web.c.pbx.voice.sip.google.com"
 
 _EXTENSION = re.compile(r"[1-9][0-9]{1,5}")
 _SAFE_TEXT = re.compile(r"[^\r\n;\[\]\"<>\\]*")
@@ -57,6 +64,30 @@ class Options:
     gv_refresh_token: str | None
     gv_client_id: str | None
     gv_client_secret: str | None
+    relay_port: int = 5090
+
+
+@dataclass(frozen=True)
+class WebSignIn:
+    """Google's sign-in for calls, as the integration stores it."""
+    username: str
+    password: str
+    domain: str
+    expires: int
+
+
+def parse_sign_in(raw: dict) -> WebSignIn:
+    data = raw.get("data", raw)
+    domain = _text(data.get("domain") or WEB_SIP_DOMAIN, "call sign-in domain")
+    if not _HOST.fullmatch(domain):
+        raise OptionError("the call sign-in has a bad domain")
+    expires = data.get("expires")
+    if not isinstance(expires, int):
+        raise OptionError("the call sign-in has no expiry time")
+    return WebSignIn(
+        username=_token(data.get("username"), "call sign-in user name"),
+        password=_token(data.get("password"), "call sign-in password"),
+        domain=domain, expires=expires)
 
 
 def _port(raw: dict, key: str, default: int) -> int:
@@ -138,8 +169,11 @@ def parse_options(raw: dict) -> Options:
         raise OptionError("home_assistant_port and sip_port cannot be the same")
 
     gv_mode = raw.get("google_voice_mode") or "off"
-    if gv_mode not in ("off", "gvsip"):
-        raise OptionError("google_voice_mode must be off or gvsip")
+    if gv_mode not in ("off", "web", "gvsip"):
+        raise OptionError("google_voice_mode must be off, web or gvsip")
+    relay_port = _port(raw, "relay_port", 5090)
+    if relay_port in (sip_port, sip_port + 1) or rtp_start <= relay_port <= rtp_end:
+        raise OptionError("relay_port must differ from sip_port, sip_port + 1 and the RTP range")
     gv = dict(gv_number=None, gv_refresh_token=None, gv_client_id=None, gv_client_secret=None)
     if gv_mode == "gvsip":
         gv = dict(
@@ -149,20 +183,20 @@ def parse_options(raw: dict) -> Options:
             gv_client_secret=_token(
                 raw.get("google_oauth_client_secret"), "google_oauth_client_secret"),
         )
-        if not ring:
-            raise OptionError("ring_on_incoming needs at least one extension for Google Voice calls")
+    if gv_mode != "off" and not ring:
+        raise OptionError("ring_on_incoming needs at least one extension for Google Voice calls")
 
     return Options(
         sip_port=sip_port, rtp_start=rtp_start, rtp_end=rtp_end,
         extensions=tuple(extensions), ring_on_incoming=ring,
         ha_extension=ha_extension, ha_host=ha_host, ha_port=ha_port,
-        gv_mode=gv_mode, **gv,
+        gv_mode=gv_mode, relay_port=relay_port, **gv,
     )
 
 
 # ---------------------------------------------------------------- pjsip.conf
 
-def _pjsip(opts: Options) -> str:
+def _pjsip(opts: Options, sign_in: WebSignIn | None) -> str:
     out = [
         "; Written by the add-on from its options. Changes here are overwritten.",
         "[global]",
@@ -237,6 +271,8 @@ def _pjsip(opts: Options) -> str:
         ]
     if opts.gv_mode == "gvsip":
         out += _gvsip(opts)
+    elif opts.gv_mode == "web" and sign_in:
+        out += _web(opts, sign_in)
     return "\n".join(out)
 
 
@@ -299,13 +335,69 @@ def _gvsip(opts: Options) -> list[str]:
     ]
 
 
+def _web(opts: Options, sign_in: WebSignIn) -> list[str]:
+    # Asterisk cannot open a WebSocket, so everything to Google goes through
+    # gv_ws_relay.py on this machine, as Asterisk's outbound proxy over TCP.
+    # The audio is WebRTC, which Asterisk handles itself.
+    proxy = f"sip:127.0.0.1:{opts.relay_port}\\;transport=tcp\\;lr"
+    user, domain = sign_in.username, sign_in.domain
+    return [
+        "; Google Voice the way its web app connects. Sign-in from the integration,",
+        f"; valid until {sign_in.expires} (Unix time).",
+        "[google-voice]",
+        "type=registration",
+        "transport=transport-tcp",
+        "outbound_auth=google-voice",
+        f"outbound_proxy={proxy}",
+        f"server_uri=sip:{domain}",
+        f"client_uri=sip:{user}@{domain}",
+        f"contact_user={user}",
+        "retry_interval=60",
+        "forbidden_retry_interval=600",
+        "max_retries=10000",
+        "expiration=3600",
+        "line=yes",
+        "endpoint=google-voice",
+        # As Google's web app: RFC 5626 outbound and Path.
+        "support_outbound=yes",
+        "support_path=yes",
+        "",
+        "[google-voice]",
+        "type=auth",
+        "auth_type=userpass",
+        f"realm={domain}",
+        f"username={user}",
+        f"password={sign_in.password}",
+        "",
+        "[google-voice]",
+        "type=aor",
+        f"contact=sip:{domain}",
+        "",
+        "[google-voice]",
+        "type=endpoint",
+        "context=from-google-voice",
+        "transport=transport-tcp",
+        "disallow=all",
+        "allow=opus,ulaw",
+        "outbound_auth=google-voice",
+        f"outbound_proxy={proxy}",
+        "aors=google-voice",
+        f"from_user={user}",
+        f"from_domain={domain}",
+        "webrtc=yes",
+        "dtls_auto_generate_cert=yes",
+        "direct_media=no",
+        "",
+    ]
+
+
 # ------------------------------------------------------------ extensions.conf
 
 def _dial_target(opts: Options, number: str) -> str:
     return "PJSIP/home-assistant" if number == opts.ha_extension else f"PJSIP/{number}"
 
 
-def _extensions(opts: Options) -> str:
+def _extensions(opts: Options, trunk: bool) -> str:
     out = [
         "; Written by the add-on from its options. Changes here are overwritten.",
         "[general]",
@@ -334,7 +426,7 @@ def _extensions(opts: Options) -> str:
         "",
         "[outbound]",
     ]
-    if opts.gv_mode == "gvsip":
+    if trunk:
         out += [
             "exten => _+X.,1,Dial(PJSIP/${EXTEN}@google-voice,60)",
             " same => n,Hangup()",
@@ -345,27 +437,29 @@ def _extensions(opts: Options) -> str:
             " same => n,Congestion(5)",
         ]
     out += ["", "[from-google-voice]"]
-    if opts.gv_mode == "gvsip":
+    if trunk:
         targets = "&".join(_dial_target(opts, n) for n in opts.ring_on_incoming)
-        for pattern in ("_[+0-9].", "s"):
-            out += [
-                # GVSIP adds a suffix to the caller's number; keep the number only.
-                f"exten => {pattern},1,Set(CALLERID(num)=${{CUT(CALLERID(num),.,1)}})",
-                f" same => n,Dial({targets},30)",
-                " same => n,Hangup()",
-            ]
+        out += [
+            # GVSIP adds a suffix to the caller's number; keep the number only.
+            "exten => s,1,Set(CALLERID(num)=${CUT(CALLERID(num),.,1)})",
+            f" same => n,Dial({targets},30)",
+            " same => n,Hangup()",
+            # Google calls the registered contact, whose user part is the
+            # account's number (GVSIP) or its long sign-in name (web).
+            "exten => _[-_+0-9A-Za-z].,1,Goto(s,1)",
+        ]
     out.append("")
     return "\n".join(out)
 
 
-def _rtp(opts: Options) -> str:
+def _rtp(opts: Options, trunk: bool) -> str:
     out = [
         "[general]",
         f"rtpstart={opts.rtp_start}",
         f"rtpend={opts.rtp_end}",
         "icesupport=yes",
     ]
-    if opts.gv_mode == "gvsip":
+    if trunk:
         out.append(f"stunaddr={GOOGLE_STUN}")
     return "\n".join(out) + "\n"
 
@@ -397,18 +491,23 @@ console => notice,warning,error,verbose(1)
 """
 
 
-def render(opts: Options) -> dict[str, str]:
+def has_trunk(opts: Options, sign_in: WebSignIn | None) -> bool:
+    return opts.gv_mode == "gvsip" or (opts.gv_mode == "web" and sign_in is not None)
+
+
+def render(opts: Options, sign_in: WebSignIn | None = None) -> dict[str, str]:
     """Return the files to write, by name."""
+    trunk = has_trunk(opts, sign_in)
     return {
-        "pjsip.conf": _pjsip(opts),
-        "extensions.conf": _extensions(opts),
-        "rtp.conf": _rtp(opts),
+        "pjsip.conf": _pjsip(opts, sign_in),
+        "extensions.conf": _extensions(opts, trunk),
+        "rtp.conf": _rtp(opts, trunk),
         "modules.conf": MODULES,
         "logger.conf": LOGGER,
     }
 
 
-def summary(opts: Options) -> str:
+def summary(opts: Options, sign_in: WebSignIn | None = None) -> str:
     lines = [f"SIP server on port {opts.sip_port} (UDP and TCP)."]
     lines.append("Extensions: " + ", ".join(f"{e.number} ({e.name})" for e in opts.extensions))
     if opts.ha_extension:
@@ -417,13 +516,19 @@ def summary(opts: Options) -> str:
     if opts.gv_mode == "gvsip":
         lines.append("Google Voice: experimental GVSIP trunk. Incoming calls ring "
                      + ", ".join(opts.ring_on_incoming) + ".")
+    elif opts.gv_mode == "web" and sign_in:
+        lines.append("Google Voice: web app trunk through the relay. Incoming calls ring "
+                     + ", ".join(opts.ring_on_incoming) + ".")
+    elif opts.gv_mode == "web":
+        lines.append("Google Voice: waiting for the Google Voice integration to share its "
+                     "sign-in for calls. Only calls between extensions work until then.")
     else:
         lines.append("Google Voice: off. Only calls between extensions work.")
     return "\n".join(lines)
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    if len(argv) not in (3, 4):
         print(__doc__.strip().splitlines()[2], file=sys.stderr)
         return 2
     try:
@@ -431,12 +536,18 @@ def main(argv: list[str]) -> int:
     except OptionError as err:
         print(f"Option problem: {err}", file=sys.stderr)
         return 1
+    sign_in = None
+    if opts.gv_mode == "web" and len(argv) == 4 and Path(argv[3]).is_file():
+        try:
+            sign_in = parse_sign_in(json.loads(Path(argv[3]).read_text()))
+        except (OptionError, ValueError, AttributeError) as err:
+            print(f"Call sign-in problem: {err}", file=sys.stderr)
     target = Path(argv[2])
-    for name, text in render(opts).items():
+    for name, text in render(opts, sign_in).items():
         path = target / name
         path.write_text(text)
         path.chmod(0o640)
-    print(summary(opts))
+    print(summary(opts, sign_in))
     return 0
 
 

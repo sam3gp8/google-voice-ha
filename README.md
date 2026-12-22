@@ -52,8 +52,9 @@ Calls are not supported yet. Two pieces are in place:
   offers calling to your account and shows the reply with secrets hidden. Run
   it from **Developer tools > Actions**. It places no call.
 - The [SIP gateway add-on](sip_gateway/DOCS.md), a SIP server for phones,
-  Jarvis and Home Assistant's VoIP integration, with an experimental Google
-  Voice trunk that Google may refuse.
+  Jarvis and Home Assistant's VoIP integration. Its `web` mode reaches Google
+  Voice the way the web app does, with a sign-in for calls that this
+  integration renews every day. It has not been tried against Google yet.
 
 ## Icon
 

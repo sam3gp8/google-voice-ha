@@ -24,7 +24,10 @@ configuration:
     description: The VoIP integration's SIP port, 5060 unless you changed it.
   google_voice_mode:
     name: Google Voice
-    description: "off: calls between extensions only. gvsip: experimental, signs in to Google Voice's SIP service the way Obihai devices did. Google may refuse it."
+    description: "off: calls between extensions only. web: connects the way Google Voice's web app does, with the sign-in the Google Voice integration keeps up to date. gvsip: the old Obihai service, which Google is likely to refuse."
+  relay_port:
+    name: Relay port
+    description: Local port of the relay that carries SIP to Google Voice's WebSocket, for the web mode. Only Asterisk on this machine uses it.
   google_voice_number:
     name: Google Voice number
   google_refresh_token:

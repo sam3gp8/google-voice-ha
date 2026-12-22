@@ -1,0 +1,103 @@
+"""The WebSocket relay between Asterisk and Google Voice."""
+from __future__ import annotations
+
+import pytest
+
+import gv_ws_relay as relay
+from gv_ws_relay import Rewriter, parse, split_stream
+
+REGISTER = (
+    b"REGISTER sip:web.c.pbx.voice.sip.google.com SIP/2.0\r\n"
+    b"Via: SIP/2.0/TCP 127.0.0.1:5070;rport;branch=z9hG4bKabc\r\n"
+    b"Route: <sip:127.0.0.1:5090;transport=tcp;lr>\r\n"
+    b"From: <sip:user@web.c.pbx.voice.sip.google.com>;tag=1\r\n"
+    b"To: <sip:user@web.c.pbx.voice.sip.google.com>\r\n"
+    b"Contact: <sip:user@127.0.0.1:5070;transport=TCP;line=xyz>;reg-id=1\r\n"
+    b"Call-ID: c1\r\nCSeq: 1 REGISTER\r\nContent-Length: 0\r\n\r\n"
+)
+
+
+def rewriter():
+    return Rewriter("127.0.0.1", 5090, fake_host="abc.invalid")
+
+
+def test_split_stream_handles_keepalives_and_bodies():
+    buffer = bytearray(b"\r\n\r\n" + REGISTER + b"INVITE sip:x SIP/2.0\r\nl: 3\r\n\r\nabcOPT")
+    messages = split_stream(buffer)
+    assert [m.split(b" ")[0] for m in messages] == [b"REGISTER", b"INVITE"]
+    assert messages[1].endswith(b"abc")
+    assert bytes(buffer) == b"OPT"
+
+
+def test_register_goes_out_as_a_browser_would():
+    out = rewriter().outgoing(parse(REGISTER))
+    assert out.values("via") == ["SIP/2.0/WSS abc.invalid;rport;branch=z9hG4bKabc"]
+    assert out.values("route") == []
+    assert out.values("contact") == ["<sip:user@abc.invalid;transport=wss;line=xyz>;reg-id=1"]
+    assert out.values("x-google-client-info") == [relay.CLIENT_INFO]
+
+
+def test_reply_comes_back_as_asterisk_sent_it():
+    rw = rewriter()
+    rw.outgoing(parse(REGISTER))
+    reply = parse(
+        b"SIP/2.0 200 OK\r\nVia: SIP/2.0/WSS abc.invalid;rport=1;received=1.2.3.4;branch=z9hG4bKabc\r\n"
+        b"Contact: <sip:user@abc.invalid;transport=wss;line=xyz>;reg-id=1;expires=3600\r\n"
+        b"CSeq: 1 REGISTER\r\nContent-Length: 0\r\n\r\n")
+    back = rw.incoming(reply)
+    assert back.values("via") == ["SIP/2.0/TCP 127.0.0.1:5070;rport;branch=z9hG4bKabc"]
+    assert back.values("contact") == [
+        "<sip:user@127.0.0.1:5070;transport=tcp;line=xyz>;reg-id=1;expires=3600"]
+
+
+def test_googles_addresses_are_routed_back_through_the_relay():
+    rw = rewriter()
+    rw.outgoing(parse(REGISTER))
+    invite = parse(
+        b"INVITE sip:user@abc.invalid;transport=wss;line=xyz SIP/2.0\r\n"
+        b"Via: SIP/2.0/WSS edge.google;branch=z9hG4bKg\r\n"
+        b"Record-Route: <sip:rr1.google;transport=ws;lr>, <sip:rr2.google;lr>\r\n"
+        b"Contact: <sip:peer@media.google;transport=ws>\r\n"
+        b"CSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n")
+    inside = rw.incoming(invite)
+    assert inside.start == "INVITE sip:user@127.0.0.1:5070;transport=tcp;line=xyz SIP/2.0"
+    assert inside.values("via") == ["SIP/2.0/WSS edge.google;branch=z9hG4bKg"]
+    routes = [v.strip("<>") for v in relay.split_list(inside.values("record-route")[0])]
+    assert all(r.startswith("sip:127.0.0.1:5090;transport=tcp;lr;gvr=") for r in routes)
+    contact = inside.values("contact")[0].strip("<>")
+    assert contact.startswith("sip:peer@127.0.0.1:5090;transport=tcp;gvr=")
+
+    bye = parse((
+        f"BYE {contact} SIP/2.0\r\n"
+        f"Via: SIP/2.0/TCP 127.0.0.1:5070;rport;branch=z9hG4bKbye\r\n"
+        f"Route: <sip:127.0.0.1:5090;transport=tcp;lr>, <{routes[0]}>, <{routes[1]}>\r\n"
+        f"CSeq: 2 BYE\r\nContent-Length: 0\r\n\r\n").encode())
+    out = rw.outgoing(bye)
+    assert out.start == "BYE sip:peer@media.google;transport=ws SIP/2.0"
+    assert out.values("route") == ["<sip:rr1.google;transport=ws;lr>, <sip:rr2.google;lr>"]
+
+
+def test_responses_from_asterisk_keep_googles_via():
+    rw = rewriter()
+    rw.outgoing(parse(REGISTER))
+    ok = parse(b"SIP/2.0 200 OK\r\nVia: SIP/2.0/WSS edge.google;branch=z9hG4bKg\r\n"
+               b"Contact: <sip:user@127.0.0.1:5070;transport=TCP>\r\n"
+               b"CSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n")
+    out = rw.outgoing(ok)
+    assert out.values("via") == ["SIP/2.0/WSS edge.google;branch=z9hG4bKg"]
+    assert out.values("contact") == ["<sip:user@abc.invalid;transport=wss>"]
+    assert out.values("x-google-client-info") == []
+
+
+def test_body_is_untouched_and_length_recomputed():
+    body = b"v=0\r\na=fingerprint:sha-256 AB\r\n"
+    msg = parse(b"INVITE sip:x SIP/2.0\r\nVia: SIP/2.0/TCP 127.0.0.1:5070;branch=z9hG4bKi\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+    encoded = rewriter().outgoing(msg).encode()
+    assert encoded.endswith(b"\r\n\r\n" + body)
+    assert f"Content-Length: {len(body)}".encode() in encoded
+
+
+def test_bad_message_is_refused():
+    with pytest.raises(relay.SipError):
+        parse(b"REGISTER sip:x SIP/2.0\r\nno colon here\r\n\r\n")
