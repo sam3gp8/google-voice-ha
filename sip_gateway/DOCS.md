@@ -78,8 +78,11 @@ call_numbers:
 |--------------|--------------------------------------------------------------|
 | `number`     | Required. `+15551234567` is best; 10 or 11 digits work too.   |
 | `message`    | Required. Plain text, up to 2 minutes when spoken.            |
-| `tts_entity` | The voice, such as `tts.piper`. Home Assistant's default if left out. |
-| `language`   | The voice's language, if it has several.                      |
+| `tts_entity` | The speech engine, such as `tts.piper`. Home Assistant's default if left out. |
+| `language`   | The language to speak, if the engine has several.             |
+| `voice`      | One of the engine's voices, by ID, such as `en_US-ryan-high`. The engine's default if left out. Needs the integration 0.8.0. |
+
+If the engine doesn't have the `voice`, the action fails and no call is placed.
 
 There is no caller ID field. Calls go out from your Google Voice number. If they
 show up as a private number, update the add-on to 0.5.0 or later, and check that

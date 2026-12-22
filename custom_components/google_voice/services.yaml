@@ -46,14 +46,21 @@ place_call:
         text:
           multiline: true
     tts_entity:
-      name: Voice
+      name: Speech engine
       description: The text-to-speech entity that says it. Home Assistant's default if empty.
       example: tts.piper
       selector:
         entity:
           domain: tts
     language:
-      description: The language of the voice, if it has more than one.
+      description: The language to speak, if the engine has more than one.
       example: en-US
+      selector:
+        text:
+    voice:
+      description: >-
+        The ID of one of the speech engine's voices. The engine's default if
+        empty. If the engine doesn't have it, no call is placed.
+      example: en_US-ryan-high
       selector:
         text:

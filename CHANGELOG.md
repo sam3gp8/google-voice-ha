@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0]
+
+Calls can use a specific voice.
+
+### Added
+- `google_voice.place_call` takes an optional `voice`, the ID of one of the speech engine's voices, such as `en_US-ryan-high` in Piper. Without it, the engine's default voice speaks, as before. If the engine doesn't have the voice, the action fails and no call is placed.
+
 ## [0.7.0]
 
 Home Assistant and Jarvis can call a number and speak a message.

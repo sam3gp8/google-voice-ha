@@ -46,6 +46,7 @@ _SCHEMA = vol.Schema({
     vol.Required("message"): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
     vol.Optional("tts_entity"): cv.entity_id,
     vol.Optional("language"): cv.string,
+    vol.Optional("voice"): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
 })
 
 
@@ -59,7 +60,7 @@ def async_register(hass: HomeAssistant) -> None:
         except ValueError as err:
             raise ServiceValidationError(str(err)) from err
         audio = await _speak(hass, call.data["message"], call.data.get("tts_entity"),
-                             call.data.get("language"))
+                             call.data.get("language"), call.data.get("voice"))
         async with key_lock:
             key = await _gateway_key(hass)
         result = await _ask_gateway(hass, number, audio, key)
@@ -81,18 +82,45 @@ async def _gateway_key(hass: HomeAssistant) -> str:
 
 
 async def _speak(hass: HomeAssistant, message: str, engine: str | None,
-                 language: str | None) -> bytes:
+                 language: str | None, voice: str | None) -> bytes:
     if tts.DOMAIN not in hass.config.components:
         raise ServiceValidationError("Text-to-speech is not set up in Home Assistant")
     if (engine := tts.async_resolve_engine(hass, engine)) is None:
         raise ServiceValidationError(
             "Home Assistant has no such text-to-speech voice. Add one, or check tts_entity")
+    options = dict(_AUDIO)
+    if voice:
+        language = _voice_language(hass, engine, language, voice)
+        options[tts.ATTR_VOICE] = voice
     source = tts.generate_media_source_id(
-        hass, message, engine=engine, language=language, options=dict(_AUDIO))
+        hass, message, engine=engine, language=language, options=options)
     extension, audio = await tts.async_get_media_source_audio(hass, source)
     if extension != "wav" or not audio:
         raise HomeAssistantError(f"{engine} gave no audio that can be played in a call")
     return audio
+
+
+def _voice_language(hass: HomeAssistant, engine: str, language: str | None,
+                    voice: str) -> str | None:
+    """Return the language to speak in with voice, or refuse a voice the engine lacks.
+
+    Without a language, a voice of another language than the engine's default
+    picks its own. An engine that does not list its voices gets it unchecked.
+    """
+    instance = tts.get_engine_instance(hass, engine)
+    if tts.ATTR_VOICE not in (instance.supported_options or []):
+        raise ServiceValidationError(f"{engine} does not let you choose a voice")
+    languages = [language] if language else list(dict.fromkeys(
+        [instance.default_language, *instance.supported_languages]))
+    voices = {name: [v.voice_id for v in instance.async_get_supported_voices(name) or []]
+              for name in languages}
+    for name, ids in voices.items():
+        if voice in ids:
+            return name
+    if any(voices.values()):
+        raise ServiceValidationError(
+            f"{engine} has no voice {voice}" + (f" for {language}" if language else ""))
+    return language
 
 
 async def _ask_gateway(hass: HomeAssistant, number: str, audio: bytes, key: str) -> dict:

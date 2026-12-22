@@ -25,12 +25,18 @@ class Voice(tts.TextToSpeechEntity):
     _attr_name = "Test"
     _attr_default_language = "en"
     _attr_supported_languages = ["en", "de"]
+    _attr_supported_options = [tts.ATTR_VOICE]
+    voices = {"en": ["ryan", "amy"], "de": ["thorsten"]}
 
     def __init__(self):
         self.said = []
 
+    def async_get_supported_voices(self, language):
+        return [tts.Voice(v, v.title()) for v in self.voices.get(language, [])] or None
+
     def get_tts_audio(self, message, language, options):
         self.said.append((message, language))
+        self.spoke_as = options.get(tts.ATTR_VOICE)
         out = io.BytesIO()
         with wave.open(out, "wb") as f:
             f.setnchannels(2)
@@ -76,6 +82,32 @@ async def test_call(hass, aioclient_mock, voice, hass_storage):
     await call(hass, tts_entity=voice.entity_id, language="de")
     assert aioclient_mock.mock_calls[1][3] == headers
     assert voice.said[-1][1] == "de"
+
+
+async def test_voice(hass, aioclient_mock, voice):
+    aioclient_mock.post(URL, json=RESULT)
+    await call(hass)
+    assert voice.spoke_as is None  # the engine's own default
+    await call(hass, voice="amy")
+    assert (voice.spoke_as, voice.said[-1][1]) == ("amy", "en")
+    await call(hass, voice="ryan", language="en")
+    assert voice.spoke_as == "ryan"
+    await call(hass, voice="thorsten")  # brings its own language
+    assert (voice.spoke_as, voice.said[-1][1]) == ("thorsten", "de")
+    voice.voices = {}  # an engine that doesn't list them
+    await call(hass, voice="custom")
+    assert voice.spoke_as == "custom"
+
+
+async def test_missing_voice_places_no_call(hass, aioclient_mock, voice):
+    with pytest.raises(ServiceValidationError, match="tts.test has no voice bob"):
+        await call(hass, voice="bob")
+    with pytest.raises(ServiceValidationError, match="no voice ryan for de"):
+        await call(hass, voice="ryan", language="de")
+    voice._attr_supported_options = []
+    with pytest.raises(ServiceValidationError, match="does not let you choose"):
+        await call(hass, voice="ryan")
+    assert not aioclient_mock.mock_calls
 
 
 async def test_unanswered_call_is_a_result_not_an_error(hass, aioclient_mock, voice):
