@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Home Assistant 2026.3 and later shows the Google Voice icon for the integration.
+- A Buy Me a Coffee link in the README and the GitHub Sponsor button.
+
 ## [0.4.0]
 
 Groundwork for calls. Calls do not work yet.

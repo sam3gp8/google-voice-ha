@@ -1,5 +1,7 @@
 # Google Voice for Home Assistant
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-sam3gp8-FFDD00?logo=buymeacoffee&logoColor=black)](https://www.buymeacoffee.com/sam3gp8)
+
 Send texts from a Google Voice number and see the inbox in Home Assistant. It
 uses Google's private API, so it can stop working at any time, and Google may
 restrict an account that uses it. A separate Google account is safest.
@@ -53,6 +55,11 @@ Calls are not supported yet. Two pieces are in place:
   Jarvis and Home Assistant's VoIP integration, with an experimental Google
   Voice trunk that Google may refuse.
 
+## Icon
+
+Home Assistant 2026.3 and later shows the Google Voice icon from
+`custom_components/google_voice/brand`. Older versions show a placeholder.
+
 ## Tests
 
     pip install pytest-homeassistant-custom-component gpsoauth
@@ -64,3 +71,8 @@ Calls are not supported yet. Two pieces are in place:
 Merging to `main` publishes a release when `version` in `manifest.json` has no
 release yet. The notes come from the `## [version]` section of `CHANGELOG.md`,
 and the release fails if there is none.
+
+## Support
+
+If this integration is useful to you, you can
+[buy me a coffee](https://www.buymeacoffee.com/sam3gp8).
