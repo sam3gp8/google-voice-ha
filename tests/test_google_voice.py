@@ -1,0 +1,200 @@
+"""Run the integration inside Home Assistant, with Google's replies faked."""
+from unittest.mock import patch
+
+import pytest
+import requests
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.google_voice import protolite as pb
+from custom_components.google_voice.auth import clean_oauth_token, normalize_android_id
+from custom_components.google_voice.const import API_BASE, DOMAIN, RPC
+
+LIST = f"{API_BASE}{RPC['thread_list']}?alt=proto"
+SEND = f"{API_BASE}{RPC['send_sms']}?alt=proto"
+EMAIL = "someone@example.com"
+SIGN_IN = {"email": EMAIL, "oauth_token": "oauth2_4/one-time"}
+SAVED = {"email": EMAIL, "master_token": "aas_et/m", "android_id": "0123456789abcdef"}
+
+
+def message(timestamp, text):
+    return pb.enc_varint(2, timestamp) + pb.enc_str(10, text)
+
+
+INBOX = (
+    pb.enc_msg(1, pb.enc_str(1, "t.old") + pb.enc_varint(2, 1)
+               + pb.enc_msg(3, message(100, "old")))
+    + pb.enc_msg(1, pb.enc_str(1, "t.new")
+                 + pb.enc_msg(3, message(300, "newest")) + pb.enc_msg(3, message(200, "older"))
+                 + pb.enc_str(4, "page-token"))
+)
+
+
+@pytest.fixture
+def exchange():
+    with patch("gpsoauth.exchange_token", return_value={"Token": "aas_et/m"}) as mock:
+        yield mock
+
+
+@pytest.fixture
+def mint():
+    with patch("gpsoauth.perform_oauth", return_value={"Auth": "bearer"}) as mock:
+        yield mock
+
+
+async def open_step(hass, step):
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert flow["type"] is FlowResultType.MENU
+    flow = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"next_step_id": step})
+    assert flow["step_id"] == step
+    return flow["flow_id"]
+
+
+async def loaded_entry(hass, aioclient_mock):
+    aioclient_mock.post(LIST, content=INBOX)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=EMAIL, data=SAVED)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_sign_in(hass, aioclient_mock, exchange, mint):
+    aioclient_mock.post(LIST, content=INBOX)
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    # The generated id must be the one used for every later refresh.
+    android_id = exchange.call_args.args[2]
+    assert result["data"] == {**SAVED, "android_id": android_id}
+    assert {call.args[2] for call in mint.call_args_list} == {android_id}
+    assert result["result"].state is ConfigEntryState.LOADED
+
+
+async def test_partial_email_does_not_spend_token(hass, exchange):
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {**SIGN_IN, "email": "someone"})
+    assert result["errors"] == {"base": "invalid_email"}
+    exchange.assert_not_called()
+
+
+async def test_refused_token_shows_code_only(hass, exchange, caplog):
+    exchange.return_value = {"Error": "BadAuthentication", "Url": "https://x/?t=private"}
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    assert result["errors"] == {"base": "exchange_refused"}
+    assert result["description_placeholders"]["detail"] == "BadAuthentication"
+    assert "private" not in caplog.text
+
+
+async def test_google_unreachable(hass, exchange):
+    exchange.side_effect = requests.ConnectionError
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_retry_reuses_exchanged_token(hass, aioclient_mock, exchange, mint):
+    aioclient_mock.post(LIST, status=503)
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    assert result["errors"] == {"base": "cannot_connect"}
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LIST, content=INBOX)
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    exchange.assert_called_once()
+
+
+async def test_voice_scope_refused(hass, exchange, mint):
+    mint.return_value = {"Error": "ServiceDisabled"}
+    flow_id = await open_step(hass, "sign_in")
+    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
+    assert result["errors"] == {"base": "voice_refused"}
+
+
+async def test_master_token_needs_valid_android_id(hass, aioclient_mock, mint):
+    aioclient_mock.post(LIST, content=INBOX)
+    flow_id = await open_step(hass, "master_token")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {**SAVED, "android_id": "my phone"})
+    assert result["errors"] == {"base": "invalid_android_id"}
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {**SAVED, "android_id": " 0123456789ABCDEF "})
+    assert result["data"] == SAVED
+
+
+async def test_bearer(hass, aioclient_mock):
+    aioclient_mock.post(LIST, content=INBOX)
+    flow_id = await open_step(hass, "bearer")
+    result = await hass.config_entries.flow.async_configure(flow_id, {"auth_token": "b"})
+    assert result["data"] == {"auth_token": "b"}
+
+
+async def test_sensors(hass, aioclient_mock, mint):
+    await loaded_entry(hass, aioclient_mock)
+    assert hass.states.get("sensor.google_voice_unread").state == "1"
+    latest = hass.states.get("sensor.google_voice_latest")
+    assert latest.state == "newest"
+    assert latest.attributes["thread_id"] == "t.new"
+
+
+async def test_send(hass, aioclient_mock, mint):
+    await loaded_entry(hass, aioclient_mock)
+    aioclient_mock.post(SEND, content=b"")
+    await hass.services.async_call(
+        "notify", DOMAIN, {"message": "hi", "target": ["+15550100"]}, blocking=True)
+    sent = {n: v for n, _, v in pb.iter_fields(aioclient_mock.mock_calls[-1][2])}
+    assert (sent[5], sent.get(6), sent[7]) == (b"hi", None, b"+15550100")
+    await hass.services.async_call(
+        DOMAIN, "send_sms", {"message": "yo", "thread_id": "t.new"}, blocking=True)
+    sent = {n: v for n, _, v in pb.iter_fields(aioclient_mock.mock_calls[-1][2])}
+    assert (sent[5], sent[6], sent.get(7)) == (b"yo", b"t.new", None)
+
+
+async def test_send_failure_and_unloaded(hass, aioclient_mock, mint):
+    entry = await loaded_entry(hass, aioclient_mock)
+    aioclient_mock.post(SEND, status=500)
+    call = (DOMAIN, "send_sms", {"message": "hi", "recipient": "+15550100"})
+    with pytest.raises(HomeAssistantError, match="HTTP 500"):
+        await hass.services.async_call(*call, blocking=True)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(HomeAssistantError, match="not signed in"):
+        await hass.services.async_call(*call, blocking=True)
+
+
+async def test_rejected_bearer_is_renewed_then_reauth(hass, aioclient_mock, mint, exchange):
+    aioclient_mock.post(LIST, status=401)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=EMAIL, data=SAVED)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert mint.call_count == 2
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flow = hass.config_entries.flow.async_progress()[0]
+    assert flow["context"]["source"] == SOURCE_REAUTH
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LIST, content=INBOX)
+    exchange.return_value = {"Token": "aas_et/new"}
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], SIGN_IN)
+    await hass.async_block_till_done()
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["master_token"] == "aas_et/new"
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_setup_without_entry(hass):
+    assert await async_setup_component(hass, DOMAIN, {})
+
+
+def test_cleaning():
+    assert clean_oauth_token(' oauth_token="oauth2_4%2Fabc"; ') == "oauth2_4/abc"
+    assert normalize_android_id("0xABC") == "0000000000000abc"
+    assert normalize_android_id("") is None
