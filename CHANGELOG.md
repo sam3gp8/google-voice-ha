@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0]
+
+Home Assistant and Jarvis can call a number and speak a message.
+
+### Added
+- `google_voice.place_call` calls a US or Canadian number from your Google Voice number, speaks a message with Home Assistant's text-to-speech and hangs up. It returns how the call went, and fires the same as the event `google_voice_call_ended`. It needs the SIP gateway add-on 0.4.0, with the numbers it may call in the add-on's new `call_numbers` option. Not yet tried with a real call.
+
 ## [0.6.0]
 
 Every incoming text is reported, so automations and Jarvis do not miss one.

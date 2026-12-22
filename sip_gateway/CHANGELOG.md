@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+### Added
+- Home Assistant and Jarvis can have the gateway call a number and speak a message, with the `google_voice.place_call` action of the Google Voice integration 0.7.0. The new `call_numbers` option lists the numbers it may call, or `any`. It is empty at first, which means none. Emergency, premium and foreign numbers are never called this way. Not yet tried with a real call.
+
+### Changed
+- Ports 5091 and 5092 are now used on this machine, so `sip_port`, `relay_port` and the audio ports can't be set to them.
+
 ## [0.3.1]
 
 ### Fixed

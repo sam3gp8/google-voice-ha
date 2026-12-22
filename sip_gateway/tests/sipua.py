@@ -163,7 +163,8 @@ class UA:
     def answer_call(self, timeout: float = 10.0, codec: str = "PCMU") -> dict[str, str]:
         """Answer the next incoming call in codec and wait for its ACK.
 
-        The offer's codecs are kept in dialog["offered"].
+        The offer's codecs are kept in dialog["offered"], its audio port in
+        dialog["media_port"].
         """
         deadline = time.monotonic() + timeout
         dialog: dict[str, str] | None = None
@@ -197,6 +198,7 @@ class UA:
                 self.sock.sendto(ok.encode(), ("127.0.0.1", port))
                 dialog = {
                     "offered": ",".join(rtpmap.values()),
+                    "media_port": re.search(r"m=audio (\d+)", offer).group(1),
                     "call_id": headers["call-id"], "local": f"{headers['to']};tag={self.tag}",
                     "remote": headers["from"],
                     "target": re.search(r"<([^>]+)>", headers["contact"]).group(1),

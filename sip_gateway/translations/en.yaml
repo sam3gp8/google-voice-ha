@@ -31,6 +31,9 @@ configuration:
   relay_port:
     name: Relay port
     description: Local port of the relay that carries SIP to Google Voice's WebSocket, for the web mode. Only Asterisk on this machine uses it.
+  call_numbers:
+    name: Numbers Home Assistant may call
+    description: "US and Canadian numbers that the google_voice.place_call action may call, such as +15551234567, or any for all of them. Empty means none. Emergency, premium and foreign numbers are never called. Phones are not limited by this."
   google_voice_number:
     name: Google Voice number
   google_refresh_token:

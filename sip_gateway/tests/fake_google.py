@@ -42,7 +42,7 @@ class FakeGoogle:
         self._ws: web.WebSocketResponse | None = None
         self._nonce = secrets.token_hex(8)
         self._waiters: list[tuple[str, asyncio.Future]] = []
-        self.answers = {"INVITE": "486 Busy Here"}
+        self.answers: dict[str, str | None] = {"INVITE": "486 Busy Here"}
         self._runner: web.AppRunner | None = None
         self.url = ""
 
@@ -111,7 +111,10 @@ class FakeGoogle:
             self.registered.set()
             return
         status = self.answers.get(method, "200 OK")
-        await ws.send_bytes(self._response(msg, status))
+        if method == "INVITE" and status == "200 OK":
+            await ws.send_bytes(self._pick_up(msg))
+        elif status:  # None: keep ringing
+            await ws.send_bytes(self._response(msg, status))
 
     def _digest_ok(self, header: str, method: str) -> bool:
         fields = dict(re.findall(r'(\w+)="?([^",]*)"?', header))
@@ -134,6 +137,17 @@ class FakeGoogle:
                     value += ";tag=google"
                 lines.append(f"{name.title()}: {value}")
         return ("\r\n".join(lines) + "\r\n" + extra + "Content-Length: 0\r\n\r\n").encode()
+
+    def _pick_up(self, msg) -> bytes:
+        """Answer a call out in Opus, with the payload number the offer gave it."""
+        payload = re.search(r"a=rtpmap:(\d+) opus/", msg.body.decode()).group(1)
+        sdp = WEBRTC_SDP.replace("SAVPF 111", f"SAVPF {payload}").replace(
+            ":111 ", f":{payload} ").replace("setup:actpass", "setup:active")
+        head = self._response(
+            msg, "200 OK", "Contact: <sip:callee@media.voice.example;transport=ws>\r\n"
+            "Content-Type: application/sdp\r\n").decode()
+        return head.replace("Content-Length: 0", f"Content-Length: {len(sdp)}").encode() \
+            + sdp.encode()
 
     @staticmethod
     def _ack(msg) -> bytes:

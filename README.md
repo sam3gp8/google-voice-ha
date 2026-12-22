@@ -54,15 +54,18 @@ The inbox is read once a minute.
 
 ## Calls (experimental)
 
-Calls are not supported yet. Two pieces are in place:
+Calls go through the [SIP gateway add-on](sip_gateway/DOCS.md), a SIP server
+for phones, Jarvis and Home Assistant's VoIP integration. Its `web` mode
+reaches Google Voice the way the web app does, with a sign-in for calls that
+this integration renews every day.
 
+- `google_voice.place_call` calls a `number` and speaks a `message`, then
+  returns how the call went. The add-on's `call_numbers` option lists the
+  numbers it may call, and is empty at first. See
+  [Calls from Home Assistant and Jarvis](sip_gateway/DOCS.md#calls-from-home-assistant-and-jarvis).
 - `google_voice.probe_calling`, a read-only action that asks Google how it
   offers calling to your account and shows the reply with secrets hidden. Run
   it from **Developer tools > Actions**. It places no call.
-- The [SIP gateway add-on](sip_gateway/DOCS.md), a SIP server for phones,
-  Jarvis and Home Assistant's VoIP integration. Its `web` mode reaches Google
-  Voice the way the web app does, with a sign-in for calls that this
-  integration renews every day. It has not been tried against Google yet.
 
 ## Icon
 

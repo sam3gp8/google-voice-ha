@@ -54,6 +54,65 @@ Add the Home Assistant extension to `ring_on_incoming` to have Assist answer
 calls to your Google Voice number. Home Assistant can only call extensions, not
 outside numbers.
 
+## Calls from Home Assistant and Jarvis
+
+The Google Voice integration 0.7.0 has an action that calls a number from your
+Google Voice number, speaks a message and hangs up:
+
+```yaml
+action: google_voice.place_call
+data:
+  number: "+15551234567"
+  message: The garage door is still open.
+response_variable: call
+```
+
+It is off until you list the numbers it may call in `call_numbers`, or `any`:
+
+```yaml
+call_numbers:
+  - "+15551234567"
+```
+
+| Field        | Meaning                                                      |
+|--------------|--------------------------------------------------------------|
+| `number`     | Required. `+15551234567` is best; 10 or 11 digits work too.   |
+| `message`    | Required. Plain text, up to 2 minutes when spoken.            |
+| `tts_entity` | The voice, such as `tts.piper`. Home Assistant's default if left out. |
+| `language`   | The voice's language, if it has several.                      |
+
+There is no caller ID field. Google Voice always shows your own number.
+
+The action finishes when the call has ended, which can take a few minutes, and
+returns `call_id`, `number`, `status`, `answered`, `duration` (seconds since the
+pickup) and `reason`. The event `google_voice_call_ended` has the same data.
+
+| `status`    | Meaning                                                 |
+|-------------|---------------------------------------------------------|
+| `completed` | Answered, and the whole message was played              |
+| `hung_up`   | Answered, but the call ended before the message did     |
+| `no_answer` | Nobody answered within 45 seconds                       |
+| `busy`      | The line was busy                                       |
+| `rejected`  | The other side or Google refused the call               |
+| `failed`    | Anything else. `reason` has Asterisk's words for it     |
+
+When no call was placed, the action fails with the reason instead: a number
+that is not allowed, a gateway that is not running, or another call that Home
+Assistant has in progress. It places one call at a time.
+
+- **Voicemail** counts as answered, because the gateway can't tell it from a
+  person. The message starts after 1.5 seconds of silence, or 20 seconds at the
+  latest, so a greeting can finish first. A greeting with a long pause, or one
+  longer than that, cuts off the start of the message.
+- **One way only.** The gateway doesn't listen to what the other side says.
+- **Never called:** emergency, service and other short numbers, premium numbers
+  (900 and 976) and numbers outside the US and Canada. Phones signed in to the
+  gateway are not limited this way.
+
+The integration and the add-on talk on ports 5091 and 5092, which only this
+machine can reach, with a key that the integration makes up and keeps in Home
+Assistant's private storage. There is nothing to set up.
+
 ## Google Voice
 
 `google_voice_mode` picks how the gateway reaches your Google Voice number.
