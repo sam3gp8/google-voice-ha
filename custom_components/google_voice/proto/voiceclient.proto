@@ -52,3 +52,32 @@ message Message {
 // Bound in exh.java as Uri "voiceclient/recordings/get".
 message GetRecordingRequest  { optional string recording_id = 1; /* inferred */ }
 message GetRecordingResponse { optional bytes  audio = 1;        /* inferred */ }
+
+// -------- account/get --------
+// Field names from mautrix-gvoice's account.proto. Without unknown_int2 = 1,
+// Google answers with only the number and a version token.
+message GetAccountRequest { optional int32 unknown_int2 = 2; }
+message GetAccountResponse { optional Account account = 1; }
+message Account {
+  optional string primary_destination_id = 1;
+  repeated Phone phones = 3;
+  optional Communication communication = 4;   // supported_actions = 4
+}
+message Phone {
+  repeated LinkedVoipDevice linked_voip_devices = 5;  // browsers set up for calls
+  optional DefaultVoipSettings default_voip_settings = 6;
+}
+message LinkedVoipDevice {
+  optional string sip_device_id = 1;
+  optional int32 client_type = 2;        // 3 = web
+  optional string name = 3;
+  optional int32 inbound_calls = 6;      // 1 disabled, 2 enabled
+  optional int32 outbound_calls = 7;
+}
+message DefaultVoipSettings { optional int32 prefer_voip = 1; }
+message Communication { }
+
+// -------- sipregisterinfo/get --------
+// Used by the web app, not found in the Android app. An empty request gets
+// HTTP 400 INVALID_ARGUMENT. The request and reply fields are not known yet;
+// calling.py tries several layouts.

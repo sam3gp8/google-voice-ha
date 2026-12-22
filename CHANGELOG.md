@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.2]
+
+Check calling asks Google the right way and shows more.
+
+### Fixed
+- Check calling now gets the full account from Google, not only the number.
+- Google refused the calling sign-in request with `INVALID_ARGUMENT`. Check calling now tries several request layouts, using the browsers already set up for calls on the account, and shows Google's answer to each.
+
+### Added
+- Check calling lists the browsers set up for calls, whether each can make and take calls, and which calling features the account supports.
+
 ## [0.4.1]
 
 The Google Voice icon and a Buy Me a Coffee link.
