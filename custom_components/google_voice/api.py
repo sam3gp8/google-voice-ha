@@ -1,13 +1,14 @@
 """Async client for the reverse-engineered Google Voice voiceclient API."""
 from __future__ import annotations
 
+import html
 import secrets
 from dataclasses import dataclass, field
 
 import aiohttp
 
 from . import protolite as pb
-from .const import API_BASE, GOOG_API_KEY, RPC
+from .const import API_BASE, CLIENT_PACKAGE, CLIENT_SIG, GOOG_API_KEY, RPC
 
 _TIMEOUT = aiohttp.ClientTimeout(total=30)
 _FOLDER_ALL = 1
@@ -54,9 +55,14 @@ class GoogleVoiceClient:
         headers = {
             "Authorization": f"Bearer {await self._tokens.async_get()}",
             "X-Goog-Api-Key": GOOG_API_KEY,
+            # The key is restricted to the Android app: without these, Google
+            # answers 403 "Requests from this Android client application
+            # <empty> are blocked".
+            "X-Android-Package": CLIENT_PACKAGE,
+            "X-Android-Cert": CLIENT_SIG.upper(),
             "Content-Type": "application/x-protobuf",
             "Accept": "application/x-protobuf",
-            "User-Agent": "GoogleVoiceHA/0.2",
+            "User-Agent": "GoogleVoiceHA/0.3",
         }
         try:
             async with self._session.post(
@@ -71,7 +77,8 @@ class GoogleVoiceClient:
         if status == 401:
             raise AuthRejected("Google Voice rejected the access token (HTTP 401)")
         if status >= 400:
-            text = data[:200].decode("utf-8", "replace")
+            # Google escapes its error text for HTML, and the frontend does so again.
+            text = html.unescape(data[:200].decode("utf-8", "replace"))
             raise GoogleVoiceError(f"{method_key} failed with HTTP {status}: {text}")
         return data
 

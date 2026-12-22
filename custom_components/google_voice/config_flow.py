@@ -57,9 +57,6 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
         self._detail = ""
         self._email = ""
         self._oauth_token = ""
-        # The sign-in token works once. Keep what it bought, so that a later
-        # failure in the same dialog can be retried without a new token.
-        self._exchanged: tuple[str, str] | None = None
         self._credentials: dict[str, str] = {}
 
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
@@ -95,8 +92,6 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
             self._email = user_input[CONF_EMAIL].strip().lower()
             if "@" not in self._email:
                 error = "invalid_email"
-            elif self._exchanged == (self._email, self._oauth_token):
-                return await self.async_step_browser_finish()
             else:
                 return await self.async_step_google()
         return self._show(
@@ -126,10 +121,13 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
         """Exchange the token and read the inbox, or return an error key."""
         if "@" not in self._email:
             return "invalid_email"
-        return (
-            await self._async_exchange(self._email, self._oauth_token)
-            or await self._async_check(self._credentials)
-        )
+        if error := await self._async_exchange(self._email, self._oauth_token):
+            return error
+        error = await self._async_check(self._credentials)
+        # The sign-in token is spent by now. If only the inbox is out of reach,
+        # save the account anyway: Home Assistant shows the reason on the entry
+        # and keeps retrying, also after an update, without a new sign-in.
+        return None if error == "cannot_connect" else error
 
     async def async_step_master_token(self, user_input=None) -> ConfigFlowResult:
         error = None
@@ -172,8 +170,6 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def _async_exchange(self, email: str, token: str) -> str | None:
         """Fill self._credentials from the one-time token, or return an error key."""
-        if self._exchanged == (email, token):
-            return None
         android_id = generate_android_id()
         try:
             master = await self.hass.async_add_executor_job(
@@ -184,7 +180,6 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
         except GoogleVoiceError as err:
             self._detail = str(err)
             return "cannot_connect"
-        self._exchanged = (email, token)
         self._credentials = {
             CONF_EMAIL: email,
             CONF_MASTER_TOKEN: master,
