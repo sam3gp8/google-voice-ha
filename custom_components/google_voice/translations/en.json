@@ -54,7 +54,7 @@
       },
       "google": {
         "title": "Waiting for Google",
-        "description": "Sign in on the Google page that opened, and click **I agree** if Google asks. If the extension does not react, check that it is installed, then start again."
+        "description": "Sign in on the Google page that opened, and click **I agree** if Google asks. That page then keeps loading, which is expected. Within a few seconds the extension replaces it with its own page, where you press **Send**.\n\nIf that does not happen, close this dialog, start again and choose to copy the cookie yourself."
       }
     },
     "error": {

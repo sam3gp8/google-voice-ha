@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1]
+
+Reload the browser extension after updating, it changed too.
+
+### Fixed
+- The browser extension did nothing if Google set the sign-in cookie for all of google.com.
+- The extension ignores a token left over from an earlier try.
+- The waiting screen now says that Google's page keeps loading, and what to do if the extension does not react.
+
 ## [0.3.0]
 
 Google accepts the sign-in. Reading the inbox and sending are not yet confirmed with a real account.
