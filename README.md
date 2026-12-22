@@ -6,10 +6,15 @@ restrict an account that uses it. A separate Google account is safest.
 
 ## Install
 
-Copy `custom_components/google_voice` into the `custom_components` folder of
-your Home Assistant configuration and restart. Then go to **Settings > Devices
-& services > Add integration > Google Voice**, choose **Sign in with Google**
-and follow the steps. You do not need an Android ID.
+In the Home Assistant Marketplace, choose **Add from a GitHub link**, enter
+`https://github.com/sam3gp8/google-voice-ha` and install Google Voice. HACS
+works too, as a custom repository of type Integration. To install by hand, copy
+`custom_components/google_voice` into the `custom_components` folder of your
+configuration. Restart Home Assistant if it asks, or after installing by hand.
+
+Then go to **Settings > Devices & services > Add integration > Google Voice**,
+choose **Sign in with Google** and follow the steps. You do not need an Android
+ID.
 
 ## Use
 
