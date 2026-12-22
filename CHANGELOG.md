@@ -2,6 +2,8 @@
 
 ## [0.3.2]
 
+The first version confirmed with a real Google account: signing in, reading the inbox and sending a text to a phone number.
+
 ### Fixed
 - Google refused every message with HTTP 400, `INVALID_ARGUMENT`, because the message number was sent in the wrong form.
 - Phone numbers work with or without `+1`, spaces and dashes.
@@ -18,7 +20,7 @@ Reload the browser extension after updating, it changed too.
 
 ## [0.3.0]
 
-Google accepts the sign-in. Reading the inbox and sending are not yet confirmed with a real account.
+Sign-in works with a real account. Sending does not work before 0.3.2.
 
 ### Added
 - A browser extension for Chrome and Edge that takes the sign-in cookie from Google and hands it to the setup dialog, so there is no need for developer tools.
@@ -32,7 +34,7 @@ Google accepts the sign-in. Reading the inbox and sending are not yet confirmed 
 
 ## [0.2.0]
 
-Sign-in and sending have only been tested with simulated Google replies, not yet with a real Google account.
+Google refuses every request from this version. Use 0.3.2 or later.
 
 ### Added
 - Install from a GitHub link in the Home Assistant Marketplace, or through HACS.
