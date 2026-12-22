@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Write Asterisk's configuration from the add-on's options.
+
+Usage: render_config.py OPTIONS_JSON OUTPUT_DIR
+
+Only the standard library is used, so the script runs in the add-on image and
+in tests alike. Every option is checked before anything is written, because a
+value with a line break or a semicolon could add its own lines to Asterisk's
+configuration.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+# Google Voice's SIP service as used by Obihai devices and Asterisk's GVSIP
+# support. Google asked in 2018 that Asterisk stop using it, so it is only
+# offered as an experiment.
+GVSIP_REGISTRAR = "obihai.sip.google.com"
+GVSIP_PROXY = "obihai.telephony.goog:5061"
+GOOGLE_STUN = "stun.l.google.com:19302"
+
+_EXTENSION = re.compile(r"[1-9][0-9]{1,5}")
+_SAFE_TEXT = re.compile(r"[^\r\n;\[\]\"<>\\]*")
+_TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]+")
+_E164 = re.compile(r"\+[1-9][0-9]{6,14}")
+_HOST = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]")
+MIN_PASSWORD = 8
+
+
+class OptionError(ValueError):
+    """An option cannot be used. The message is meant for the add-on log."""
+
+
+@dataclass(frozen=True)
+class Extension:
+    number: str
+    name: str
+    password: str
+
+
+@dataclass(frozen=True)
+class Options:
+    sip_port: int
+    rtp_start: int
+    rtp_end: int
+    extensions: tuple[Extension, ...]
+    ring_on_incoming: tuple[str, ...]
+    ha_extension: str | None
+    ha_host: str
+    ha_port: int
+    gv_mode: str
+    gv_number: str | None
+    gv_refresh_token: str | None
+    gv_client_id: str | None
+    gv_client_secret: str | None
+
+
+def _port(raw: dict, key: str, default: int) -> int:
+    value = raw.get(key, default)
+    if not isinstance(value, int) or not 1024 <= value <= 65535:
+        raise OptionError(f"{key} must be a port number from 1024 to 65535")
+    return value
+
+
+def _text(value, what: str) -> str:
+    value = "" if value is None else str(value).strip()
+    if not _SAFE_TEXT.fullmatch(value):
+        raise OptionError(f"{what} cannot contain line breaks or any of ; [ ] \" < > \\")
+    return value
+
+
+def _number(value, what: str) -> str:
+    value = _text(value, what)
+    if not _EXTENSION.fullmatch(value):
+        raise OptionError(f"{what} must be 2 to 6 digits and cannot start with 0, got {value!r}")
+    return value
+
+
+def _phone(value) -> str:
+    digits = re.sub(r"[\s().-]", "", _text(value, "google_voice_number"))
+    if re.fullmatch(r"1?[2-9][0-9]{9}", digits):
+        digits = "+1" + digits[-10:]
+    if not _E164.fullmatch(digits):
+        raise OptionError("google_voice_number must be a phone number such as +15551234567")
+    return digits
+
+
+def _token(value, what: str) -> str:
+    value = _text(value, what)
+    if not _TOKEN.fullmatch(value):
+        raise OptionError(f"{what} is empty or has characters a Google token never has")
+    return value
+
+
+def parse_options(raw: dict) -> Options:
+    sip_port = _port(raw, "sip_port", 5070)
+    rtp_start = _port(raw, "rtp_start", 10000)
+    rtp_end = _port(raw, "rtp_end", 10100)
+    if rtp_end - rtp_start < 10:
+        raise OptionError("rtp_end must be at least 10 above rtp_start")
+    if rtp_start <= sip_port <= rtp_end:
+        raise OptionError("sip_port cannot be inside the RTP range")
+
+    extensions: list[Extension] = []
+    for index, item in enumerate(raw.get("extensions") or [], start=1):
+        number = _number(item.get("number"), f"extension {index} number")
+        password = _text(item.get("password"), f"extension {number} password")
+        if len(password) < MIN_PASSWORD:
+            raise OptionError(
+                f"extension {number} needs a password of at least {MIN_PASSWORD} characters")
+        name = _text(item.get("name") or number, f"extension {number} name")
+        extensions.append(Extension(number, name, password))
+    numbers = [ext.number for ext in extensions]
+
+    ha_extension = raw.get("home_assistant_extension") or None
+    if ha_extension is not None:
+        ha_extension = _number(ha_extension, "home_assistant_extension")
+        numbers.append(ha_extension)
+    if len(set(numbers)) != len(numbers):
+        raise OptionError("two extensions have the same number")
+    if not numbers:
+        raise OptionError("add at least one extension")
+
+    ring = tuple(_number(n, "ring_on_incoming") for n in raw.get("ring_on_incoming") or [])
+    unknown = [n for n in ring if n not in numbers]
+    if unknown:
+        raise OptionError(f"ring_on_incoming lists unknown extensions: {', '.join(unknown)}")
+
+    ha_host = _text(raw.get("home_assistant_host") or "127.0.0.1", "home_assistant_host")
+    if not _HOST.fullmatch(ha_host):
+        raise OptionError("home_assistant_host must be a host name or IP address")
+    ha_port = _port(raw, "home_assistant_port", 5060)
+    if ha_extension and ha_port == sip_port and ha_host in ("127.0.0.1", "localhost"):
+        raise OptionError("home_assistant_port and sip_port cannot be the same")
+
+    gv_mode = raw.get("google_voice_mode") or "off"
+    if gv_mode not in ("off", "gvsip"):
+        raise OptionError("google_voice_mode must be off or gvsip")
+    gv = dict(gv_number=None, gv_refresh_token=None, gv_client_id=None, gv_client_secret=None)
+    if gv_mode == "gvsip":
+        gv = dict(
+            gv_number=_phone(raw.get("google_voice_number")),
+            gv_refresh_token=_token(raw.get("google_refresh_token"), "google_refresh_token"),
+            gv_client_id=_token(raw.get("google_oauth_client_id"), "google_oauth_client_id"),
+            gv_client_secret=_token(
+                raw.get("google_oauth_client_secret"), "google_oauth_client_secret"),
+        )
+        if not ring:
+            raise OptionError("ring_on_incoming needs at least one extension for Google Voice calls")
+
+    return Options(
+        sip_port=sip_port, rtp_start=rtp_start, rtp_end=rtp_end,
+        extensions=tuple(extensions), ring_on_incoming=ring,
+        ha_extension=ha_extension, ha_host=ha_host, ha_port=ha_port,
+        gv_mode=gv_mode, **gv,
+    )
+
+
+# ---------------------------------------------------------------- pjsip.conf
+
+def _pjsip(opts: Options) -> str:
+    out = [
+        "; Written by the add-on from its options. Changes here are overwritten.",
+        "[global]",
+        "type=global",
+        "user_agent=Google Voice SIP gateway",
+        "keep_alive_interval=90",
+        # Phones and Jarvis may run on the same host as Home Assistant, so a
+        # matching user name has to win over Home Assistant's address.
+        "endpoint_identifier_order=username,ip",
+        "",
+        "[transport-udp]",
+        "type=transport",
+        "protocol=udp",
+        f"bind=0.0.0.0:{opts.sip_port}",
+        "",
+        "[transport-tcp]",
+        "type=transport",
+        "protocol=tcp",
+        f"bind=0.0.0.0:{opts.sip_port}",
+        "",
+    ]
+    for ext in opts.extensions:
+        out += [
+            f"[{ext.number}]",
+            "type=endpoint",
+            "context=from-local",
+            "disallow=all",
+            "allow=ulaw,alaw,g722,opus",
+            f"auth={ext.number}",
+            f"aors={ext.number}",
+            f'callerid="{ext.name}" <{ext.number}>',
+            "direct_media=no",
+            "rtp_symmetric=yes",
+            "force_rport=yes",
+            "rewrite_contact=yes",
+            "",
+            f"[{ext.number}]",
+            "type=auth",
+            "auth_type=userpass",
+            f"username={ext.number}",
+            f"password={ext.password}",
+            "",
+            f"[{ext.number}]",
+            "type=aor",
+            "max_contacts=3",
+            "remove_existing=yes",
+            "qualify_frequency=60",
+            "",
+        ]
+    if opts.ha_extension:
+        # Home Assistant's VoIP integration answers calls itself and needs no
+        # sign-in. Calls from it are only allowed to reach the extensions.
+        out += [
+            "[home-assistant]",
+            "type=endpoint",
+            "context=from-home-assistant",
+            "disallow=all",
+            "allow=ulaw",
+            "aors=home-assistant",
+            'callerid="Home Assistant" <%s>' % opts.ha_extension,
+            "direct_media=no",
+            "",
+            "[home-assistant]",
+            "type=aor",
+            f"contact=sip:{opts.ha_host}:{opts.ha_port}",
+            "",
+            "[home-assistant]",
+            "type=identify",
+            "endpoint=home-assistant",
+            f"match={opts.ha_host}",
+            "",
+        ]
+    if opts.gv_mode == "gvsip":
+        out += _gvsip(opts)
+    return "\n".join(out)
+
+
+def _gvsip(opts: Options) -> list[str]:
+    proxy = f"sip:{GVSIP_PROXY}\\;transport=tls\\;lr\\;hide"
+    return [
+        "; Google Voice through GVSIP. Experimental: Google may refuse it.",
+        "[transport-tls]",
+        "type=transport",
+        "protocol=tls",
+        f"bind=0.0.0.0:{opts.sip_port + 1}",
+        "method=tlsv1_2",
+        "",
+        "[google-voice]",
+        "type=registration",
+        "transport=transport-tls",
+        "outbound_auth=google-voice",
+        f"outbound_proxy={proxy}",
+        f"server_uri=sip:{GVSIP_REGISTRAR}",
+        f"client_uri=sip:{opts.gv_number}@{GVSIP_REGISTRAR}",
+        f"contact_user={opts.gv_number}",
+        "retry_interval=60",
+        "forbidden_retry_interval=600",
+        "max_retries=10000",
+        "expiration=3600",
+        "line=yes",
+        "endpoint=google-voice",
+        "support_path=yes",
+        "support_outbound=yes",
+        "",
+        "[google-voice]",
+        "type=auth",
+        "auth_type=google_oauth",
+        f"username={opts.gv_number}",
+        f"realm={GVSIP_REGISTRAR}",
+        f"refresh_token={opts.gv_refresh_token}",
+        f"oauth_clientid={opts.gv_client_id}",
+        f"oauth_secret={opts.gv_client_secret}",
+        "",
+        "[google-voice]",
+        "type=aor",
+        f"contact=sip:{GVSIP_REGISTRAR}",
+        "",
+        "[google-voice]",
+        "type=endpoint",
+        "context=from-google-voice",
+        "transport=transport-tls",
+        "disallow=all",
+        "allow=opus,ulaw",
+        "outbound_auth=google-voice",
+        f"outbound_proxy={proxy}",
+        "aors=google-voice",
+        f"from_user={opts.gv_number}",
+        "direct_media=no",
+        "rtp_symmetric=yes",
+        "ice_support=yes",
+        "rtcp_mux=yes",
+        "media_encryption=sdes",
+        "",
+    ]
+
+
+# ------------------------------------------------------------ extensions.conf
+
+def _dial_target(opts: Options, number: str) -> str:
+    return "PJSIP/home-assistant" if number == opts.ha_extension else f"PJSIP/{number}"
+
+
+def _extensions(opts: Options) -> str:
+    out = [
+        "; Written by the add-on from its options. Changes here are overwritten.",
+        "[general]",
+        "static=yes",
+        "writeprotect=yes",
+        "",
+        "[internal]",
+    ]
+    for ext in opts.extensions:
+        out += [f"exten => {ext.number},1,Dial(PJSIP/{ext.number},30)", " same => n,Hangup()"]
+    if opts.ha_extension:
+        out += [f"exten => {opts.ha_extension},1,Dial(PJSIP/home-assistant,30)",
+                " same => n,Hangup()"]
+    out += [
+        "",
+        "[from-local]",
+        "include => internal",
+        # North American numbers dialed the way people dial them, then E.164.
+        "exten => _NXXNXXXXXX,1,Goto(outbound,+1${EXTEN},1)",
+        "exten => _1NXXNXXXXXX,1,Goto(outbound,+${EXTEN},1)",
+        "exten => _011X.,1,Goto(outbound,+${EXTEN:3},1)",
+        "exten => _+X.,1,Goto(outbound,${EXTEN},1)",
+        "",
+        "[from-home-assistant]",
+        "include => internal",
+        "",
+        "[outbound]",
+    ]
+    if opts.gv_mode == "gvsip":
+        out += [
+            "exten => _+X.,1,Dial(PJSIP/${EXTEN}@google-voice,60)",
+            " same => n,Hangup()",
+        ]
+    else:
+        out += [
+            "exten => _+X.,1,Verbose(1,Outside call to ${EXTEN} refused: no Google Voice trunk)",
+            " same => n,Congestion(5)",
+        ]
+    out += ["", "[from-google-voice]"]
+    if opts.gv_mode == "gvsip":
+        targets = "&".join(_dial_target(opts, n) for n in opts.ring_on_incoming)
+        for pattern in ("_[+0-9].", "s"):
+            out += [
+                # GVSIP adds a suffix to the caller's number; keep the number only.
+                f"exten => {pattern},1,Set(CALLERID(num)=${{CUT(CALLERID(num),.,1)}})",
+                f" same => n,Dial({targets},30)",
+                " same => n,Hangup()",
+            ]
+    out.append("")
+    return "\n".join(out)
+
+
+def _rtp(opts: Options) -> str:
+    out = [
+        "[general]",
+        f"rtpstart={opts.rtp_start}",
+        f"rtpend={opts.rtp_end}",
+        "icesupport=yes",
+    ]
+    if opts.gv_mode == "gvsip":
+        out.append(f"stunaddr={GOOGLE_STUN}")
+    return "\n".join(out) + "\n"
+
+
+MODULES = """\
+[modules]
+autoload=yes
+noload => chan_sip.so
+noload => chan_iax2.so
+noload => chan_dahdi.so
+noload => chan_mgcp.so
+noload => chan_skinny.so
+noload => chan_unistim.so
+noload => chan_alsa.so
+noload => chan_console.so
+noload => chan_ooh323.so
+noload => res_hep_pjsip.so
+noload => res_pjsip_phoneprov_provider.so
+noload => res_phoneprov.so
+noload => cdr_csv.so
+noload => cel_custom.so
+"""
+
+LOGGER = """\
+[general]
+dateformat=%F %T
+[logfiles]
+console => notice,warning,error,verbose(1)
+"""
+
+
+def render(opts: Options) -> dict[str, str]:
+    """Return the files to write, by name."""
+    return {
+        "pjsip.conf": _pjsip(opts),
+        "extensions.conf": _extensions(opts),
+        "rtp.conf": _rtp(opts),
+        "modules.conf": MODULES,
+        "logger.conf": LOGGER,
+    }
+
+
+def summary(opts: Options) -> str:
+    lines = [f"SIP server on port {opts.sip_port} (UDP and TCP)."]
+    lines.append("Extensions: " + ", ".join(f"{e.number} ({e.name})" for e in opts.extensions))
+    if opts.ha_extension:
+        lines.append(f"Extension {opts.ha_extension} rings Home Assistant at "
+                     f"{opts.ha_host}:{opts.ha_port}.")
+    if opts.gv_mode == "gvsip":
+        lines.append("Google Voice: experimental GVSIP trunk. Incoming calls ring "
+                     + ", ".join(opts.ring_on_incoming) + ".")
+    else:
+        lines.append("Google Voice: off. Only calls between extensions work.")
+    return "\n".join(lines)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    try:
+        opts = parse_options(json.loads(Path(argv[1]).read_text()))
+    except OptionError as err:
+        print(f"Option problem: {err}", file=sys.stderr)
+        return 1
+    target = Path(argv[2])
+    for name, text in render(opts).items():
+        path = target / name
+        path.write_text(text)
+        path.chmod(0o640)
+    print(summary(opts))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

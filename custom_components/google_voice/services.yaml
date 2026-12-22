@@ -17,3 +17,9 @@ send_sms:
       description: Existing thread id to reply to (from the latest sensor attributes).
       selector:
         text:
+
+probe_calling:
+  name: Check calling
+  description: >-
+    Read-only. Asks Google how this account would sign in for calls and shows
+    the reply with secrets hidden. Places no call.

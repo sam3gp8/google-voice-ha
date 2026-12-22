@@ -4,7 +4,7 @@ from __future__ import annotations
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, discovery
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -12,6 +12,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .api import GoogleVoiceClient, GoogleVoiceError
 from .auth import TokenProvider
+from .calling import probe
 from .const import (
     CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_EMAIL, CONF_MASTER_TOKEN, DOMAIN,
 )
@@ -41,6 +42,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
     hass.services.async_register(DOMAIN, "send_sms", _send_sms, schema=_SEND_SMS_SCHEMA)
+
+    async def _probe_calling(call: ServiceCall) -> ServiceResponse:
+        coordinator = next(iter(hass.data[DOMAIN].values()), None)
+        if coordinator is None:
+            raise ServiceValidationError("Google Voice is not signed in")
+        return await probe(coordinator.client)
+
+    # Read-only: shows how Google offers calling to the account. Places no call.
+    hass.services.async_register(
+        DOMAIN, "probe_calling", _probe_calling, supports_response=SupportsResponse.ONLY)
     # notify.google_voice takes phone numbers as targets, which notify entities
     # do not support, so it is loaded as a classic notify service.
     hass.async_create_task(

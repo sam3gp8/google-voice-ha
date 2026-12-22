@@ -6,6 +6,14 @@
 - Home Assistant 2026.3 and later shows the Google Voice icon for the integration.
 - A Buy Me a Coffee link in the README and the GitHub Sponsor button.
 
+## [0.4.0]
+
+Groundwork for calls. Calls do not work yet.
+
+### Added
+- `google_voice.probe_calling`, a read-only action that shows how Google offers calling to the account, with secrets hidden. It places no call.
+- A SIP gateway add-on in `sip_gateway`, with its own changelog.
+
 ## [0.3.2]
 
 The first version confirmed with a real Google account: signing in, reading the inbox and sending a text to a phone number.

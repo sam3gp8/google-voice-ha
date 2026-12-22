@@ -279,3 +279,47 @@ def test_cleaning():
     assert clean_oauth_token(' oauth_token="oauth2_4%2Fabc"; ') == "oauth2_4/abc"
     assert normalize_android_id("0xABC") == "0000000000000abc"
     assert normalize_android_id("") is None
+
+
+SIP_INFO = f"{API_BASE}{RPC['sip_register_info']}?alt=proto"
+ACCOUNT = f"{API_BASE}{RPC['account_get']}?alt=proto"
+
+
+async def test_probe_calling_hides_secrets(hass, aioclient_mock, mint):
+    await loaded_entry(hass, aioclient_mock)
+    reply = (
+        pb.enc_str(1, "wss://web.voice.telephony.goog/websocket")
+        + pb.enc_str(2, "ya29.a0AfH6SM" + "x" * 80)
+        + pb.enc_msg(3, pb.enc_str(1, "sip:+15552345678@voice.telephony.goog")
+                     + pb.enc_varint(2, 3600))
+        + pb.enc_str(4, "+15552345678")
+    )
+    aioclient_mock.post(SIP_INFO, content=reply)
+    aioclient_mock.post(ACCOUNT, status=400, text="Request contains an invalid argument.")
+    result = await hass.services.async_call(
+        DOMAIN, "probe_calling", {}, blocking=True, return_response=True)
+    info = result["sip_register_info"]
+    text = repr(result)
+    assert "x" * 40 not in text and "2345678" not in text
+    assert info["addresses"] == [
+        "wss://web.voice.telephony.goog/websocket", "sip:+…5678@voice.telephony.goog"]
+    assert info["fields"][1]["value"] == "<hidden, 93 characters>"
+    assert info["fields"][2]["value"][1] == {"field": 2, "value": 3600}
+    assert info["fields"][3]["value"] == "…5678"
+    assert "invalid argument" in result["account_get"]["error"]
+    # Only read methods were called.
+    assert {str(call[1]).split("voiceclient/")[1] for call in aioclient_mock.mock_calls[1:]} == {
+        "sipregisterinfo/get?alt=proto", "account/get?alt=proto"}
+
+
+async def test_probe_calling_needs_sign_in(hass):
+    assert await async_setup_component(hass, DOMAIN, {})
+    with pytest.raises(HomeAssistantError, match="not signed in"):
+        await hass.services.async_call(
+            DOMAIN, "probe_calling", {}, blocking=True, return_response=True)
+
+
+async def test_call_raw_refuses_writes():
+    from custom_components.google_voice.api import GoogleVoiceClient
+    with pytest.raises(ValueError):
+        await GoogleVoiceClient(None, None).call_raw("send_sms")
