@@ -76,6 +76,7 @@ class Options:
     gv_client_secret: str | None
     relay_port: int = 5090
     call_numbers: tuple[str, ...] = ()
+    hide_caller_id: bool = False
 
 
 @dataclass(frozen=True)
@@ -242,7 +243,8 @@ def parse_options(raw: dict) -> Options:
         extensions=tuple(extensions), ring_on_incoming=ring,
         ha_extension=ha_extension, ha_host=ha_host, ha_port=ha_port,
         gv_mode=gv_mode, relay_port=relay_port,
-        call_numbers=_call_numbers(raw.get("call_numbers")), **gv,
+        call_numbers=_call_numbers(raw.get("call_numbers")),
+        hide_caller_id=raw.get("hide_caller_id") is True, **gv,
     )
 
 
@@ -512,7 +514,11 @@ def _extensions(opts: Options, trunk: bool) -> str:
     ]
     if trunk:
         out += [
-            "exten => _+X.,1,Dial(PJSIP/${EXTEN}@google-voice,60)",
+            # Withheld, Asterisk names the caller "Anonymous", and Google then
+            # hides the account's number. gv_call_api.py does the same.
+            *(["exten => _+X.,1,Set(CALLERID(pres)=prohib)",
+               " same => n,Dial(PJSIP/${EXTEN}@google-voice,60)"] if opts.hide_caller_id else
+              ["exten => _+X.,1,Dial(PJSIP/${EXTEN}@google-voice,60)"]),
             " same => n,Hangup()",
         ]
     else:
@@ -711,6 +717,8 @@ def summary(opts: Options, sign_in: WebSignIn | None = None) -> str:
                      "sign-in for calls. Only calls between extensions work until then.")
     else:
         lines.append("Google Voice: off. Only calls between extensions work.")
+    if opts.hide_caller_id and opts.gv_mode != "off":
+        lines.append("Calls out hide your number. Some phones block such calls.")
     if opts.call_numbers and opts.gv_mode != "off":
         lines.append("Home Assistant can call "
                      + ("any US or Canadian number." if ANY in opts.call_numbers else

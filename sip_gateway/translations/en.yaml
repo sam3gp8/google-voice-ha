@@ -34,6 +34,9 @@ configuration:
   call_numbers:
     name: Numbers Home Assistant may call
     description: "US and Canadian numbers that the google_voice.place_call action may call, such as +15551234567, or any for all of them. Empty means none. Emergency, premium and foreign numbers are never called. Phones are not limited by this."
+  hide_caller_id:
+    name: Hide my number
+    description: "Calls out show up as a private number, from phones and from Home Assistant. Many phones block private callers or send them straight to voicemail. Off shows your Google Voice number. Does not affect texts."
   google_voice_number:
     name: Google Voice number
   google_refresh_token:

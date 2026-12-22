@@ -284,6 +284,7 @@ def test_web_trunk_registers_and_places_calls(gateway, google, caplog):
         sent = google.run(_wait(_future(invite)))
         assert sent.start == f"INVITE sip:+15552345678@{rc.WEB_SIP_DOMAIN} SIP/2.0"
         assert sent.values("route") == [f"<{SERVICE_ROUTE}>"]
+        assert sent.values("from")[0].startswith("<sip:")  # not "Anonymous"
         assert "UDP/TLS/RTP/SAVPF" in sent.body.decode()  # WebRTC audio
         assert final.startswith("SIP/2.0 486")
         logged = [r.getMessage() for r in caplog.records]

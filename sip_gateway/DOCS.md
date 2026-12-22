@@ -82,8 +82,9 @@ call_numbers:
 | `language`   | The voice's language, if it has several.                      |
 
 There is no caller ID field. Calls go out from your Google Voice number. If they
-show up as a private number, update the add-on to 0.4.1 or later, and check that
-**Anonymous Caller ID** is off in Google Voice's settings under **Calls**.
+show up as a private number, update the add-on to 0.5.0 or later, and check that
+[`hide_caller_id`](#hide-your-number) is off here and **Anonymous Caller ID** is
+off in Google Voice's settings under **Calls**.
 
 The action finishes when the call has ended, which can take a few minutes, and
 returns `call_id`, `number`, `status`, `answered`, `duration` (seconds since the
@@ -156,6 +157,14 @@ The add-on log says how the sign-in went:
 
 Calls show up as `Outgoing call to …5678`, `Incoming call from …4321` and
 Google's answer, with only the last four digits.
+
+### Hide your number
+
+Calls out show your Google Voice number. Turn on `hide_caller_id` to make them
+show up as a private number instead, both from phones and from
+`google_voice.place_call`. Many phones block private callers or send them
+straight to voicemail, so some calls will not get through. Texts always show
+your number.
 
 ### gvsip (old)
 
