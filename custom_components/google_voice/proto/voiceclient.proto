@@ -42,9 +42,14 @@ message Thread {
   repeated Message messages = 3;
 }
 message Message {
-  message Mms { optional string text = 1; }
-  optional int64 timestamp = 2;
+  message Mms { optional string text = 1; optional string sender_phone_number = 5; }
+  message Contact { optional string phone_number = 2; }
+  optional string id = 1;
+  optional int64 timestamp = 2;        // milliseconds
+  optional Contact contact = 4;
+  optional int32 type = 5;             // 10 = incoming text, 11 = outgoing text
   optional string text = 10;
+  optional int32 coarse_type = 13;     // 5 = incoming text, 6 = outgoing text
   optional Mms mms = 15;
 }
 

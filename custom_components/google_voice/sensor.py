@@ -4,7 +4,7 @@ from __future__ import annotations
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, EVENT_MESSAGE_RECEIVED
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -58,4 +58,8 @@ class LatestMessageSensor(_Base):
         if not data or not data.threads:
             return {}
         t = data.threads[0]
-        return {"thread_id": t.thread_id, "read": t.read}
+        return {
+            "thread_id": t.thread_id,
+            "read": t.read,
+            "message_event": EVENT_MESSAGE_RECEIVED,
+        }

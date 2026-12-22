@@ -56,4 +56,8 @@ CONF_AUTH_TOKEN = "auth_token"        # a ready bearer token (short-lived, testi
 CONF_MASTER_TOKEN = "master_token"    # gpsoauth aas_et master token (long-lived)
 CONF_ANDROID_ID = "android_id"        # device id used to mint the master token
 
+# Fired once for each new incoming text. The latest message sensor names it in an
+# attribute, so that listeners can tell whether this version fires it.
+EVENT_MESSAGE_RECEIVED = "google_voice_message_received"
+
 DEFAULT_SCAN_INTERVAL = 60  # seconds; polling (no headless FCM push, see README)

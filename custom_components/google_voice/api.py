@@ -14,6 +14,8 @@ from .const import API_BASE, CLIENT_PACKAGE, CLIENT_SIG, GOOG_API_KEY, RPC
 _TIMEOUT = aiohttp.ClientTimeout(total=30)
 _FOLDER_ALL = 1
 _READ_ONLY = frozenset({"sip_register_info", "account_get"})
+_SMS_IN = 10          # Message.type
+_COARSE_SMS_IN = 5    # Message.coarse_type
 
 
 class GoogleVoiceError(Exception):
@@ -25,11 +27,21 @@ class AuthRejected(GoogleVoiceError):
 
 
 @dataclass
+class Message:
+    message_id: str = ""
+    timestamp: int = 0  # milliseconds
+    text: str = ""
+    sender: str = ""  # empty if Google does not name one
+    incoming: bool = False  # a text someone sent to this account
+
+
+@dataclass
 class ThreadItem:
     thread_id: str
     snippet: str = ""
     read: bool = False
     timestamp: int = 0
+    messages: list[Message] = field(default_factory=list)
 
 
 @dataclass
@@ -173,22 +185,47 @@ def _parse_thread(raw: bytes) -> ThreadItem:
         elif number == 2:
             thread.read = bool(value)
         elif number == 3:
-            timestamp, text = _parse_message(value)
-            if timestamp >= thread.timestamp:
-                thread.timestamp, thread.snippet = timestamp, text
+            message = _parse_message(value)
+            thread.messages.append(message)
+            if message.timestamp >= thread.timestamp:
+                thread.timestamp, thread.snippet = message.timestamp, message.text
     return thread
 
 
-def _parse_message(raw: bytes) -> tuple[int, str]:
-    timestamp, text, mms_text = 0, "", ""
-    for number, _, value in pb.iter_fields(raw):
-        if number == 2:
-            timestamp = value
+def _parse_message(raw: bytes) -> Message:
+    message = Message()
+    mms_text = mms_sender = ""
+    for number, wire, value in pb.iter_fields(raw):
+        if number == 1 and wire == pb.WIRE_LEN:
+            message.message_id = _text(value)
+        elif number == 2:
+            message.timestamp = value
+        elif number == 4:
+            message.sender = _string_field(value, 2)
+        elif number == 5:
+            message.incoming |= value == _SMS_IN
         elif number == 10:
-            text = _text(value)
+            message.text = _text(value)
+        elif number == 13:
+            message.incoming |= value == _COARSE_SMS_IN
         elif number == 15:
-            for sub_number, _, sub_value in pb.iter_fields(value):
-                if sub_number == 1:
-                    mms_text = _text(sub_value)
+            mms_text = _string_field(value, 1)
+            mms_sender = _string_field(value, 5)
     # For a picture message, text is only a label such as "MMS Received".
-    return timestamp, mms_text or text
+    message.text = mms_text or message.text
+    message.sender = mms_sender or message.sender
+    return message
+
+
+def _string_field(raw: bytes, wanted: int) -> str:
+    """Return a string inside a nested message, or "" if it is not there.
+
+    Never raises: an odd sender must not stop the inbox from loading.
+    """
+    try:
+        for number, wire, value in pb.iter_fields(raw):
+            if number == wanted and wire == pb.WIRE_LEN:
+                return _text(value)
+    except (IndexError, TypeError, ValueError):
+        pass
+    return ""
