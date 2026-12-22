@@ -277,3 +277,65 @@ async def _bye_after(google, phone, dialog):
 def gateway_with(start, opts):
     """Start the gateway from parsed options and the test sign-in."""
     return start(None, files=rc.render(opts, SIGN_IN))
+
+
+@pytest.mark.parametrize(("codecs", "answer", "converts"), [
+    (None, "opus", False),        # an Opus phone, such as the WP816: passed through
+    (["g722", "ulaw"], "G722", True),
+    (["ulaw"], "PCMU", True),
+])
+def test_google_opus_reaches_phones_with_other_codecs(gateway, google, codecs, answer, converts):
+    extension = {"number": "101", "name": "Kitchen", "password": "secret-101"}
+    if codecs:
+        extension["codecs"] = codecs
+    opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT,
+                                    extensions=[extension]))
+    cli = gateway_with(gateway, opts)
+    google.run(_wait(google.registered.wait()), timeout=20)
+    phone = UA("101", "secret-101", SIP_PORT)
+    try:
+        phone.register()
+        target = re.search(r"<([^>]+)>", google.contact).group(1)
+        thread, answered = in_thread(lambda: phone.answer_call(codec=answer))
+        google.run(_future_call(google, google.invite(target, f"call-{answer}")))
+        thread.join()
+        dialog = answered["value"]
+        first = (codecs or ["opus"])[0].replace("ulaw", "pcmu")
+        assert dialog["offered"].lower().split(",")[0] == first
+        channel = next(line.split("!")[0] for line in cli("core show channels concise").splitlines()
+                       if line.startswith("PJSIP/101-"))
+        shown = cli(f"core show channel {channel}")
+        assert ("ReadTranscode: Yes" in shown) is converts, shown
+        bye = google.run(_bye_after(google, phone, dialog))
+        assert bye.start.startswith("BYE ")
+    finally:
+        phone.close()
+
+
+def test_one_call_rings_phones_with_different_codecs(gateway, google):
+    extensions = [
+        {"number": "101", "name": "Desk", "password": "secret-101"},
+        {"number": "102", "name": "Kitchen", "password": "secret-102", "codecs": ["ulaw"]},
+    ]
+    opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT,
+                                    extensions=extensions, ring_on_incoming=["101", "102"]))
+    gateway_with(gateway, opts)
+    google.run(_wait(google.registered.wait()), timeout=20)
+    desk, kitchen = UA("101", "secret-101", SIP_PORT), UA("102", "secret-102", SIP_PORT)
+    try:
+        desk.register()
+        kitchen.register()
+        target = re.search(r"<([^>]+)>", google.contact).group(1)
+        ringing, rang = in_thread(desk.wait_for_invite, 10.0, "180 Ringing")
+        answering, answered = in_thread(lambda: kitchen.answer_call(codec="PCMU"))
+        google.run(_future_call(google, google.invite(target, "call-both")))
+        ringing.join()
+        answering.join()
+        assert rang["value"]["call-id"]  # the desk phone rang at the same time
+        assert answered["value"]["offered"].lower().startswith("pcmu")
+        assert "opus" not in answered["value"]["offered"].lower()
+        bye = google.run(_bye_after(google, kitchen, answered["value"]))
+        assert bye.start.startswith("BYE ")
+    finally:
+        desk.close()
+        kitchen.close()

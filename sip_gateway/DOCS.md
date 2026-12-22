@@ -25,9 +25,15 @@ Google Voice number go through an experimental trunk that may not work, see
 
 Dial another extension's number to call it.
 
-Google Voice's calls carry Opus audio. Asterisk converts it for phones that
-only speak ulaw or G.722. A phone that speaks Opus itself, such as Grandstream's
-WP816, can take it without conversion: list Opus first among its codecs.
+Every extension offers several codecs at once, best first: `opus,g722,ulaw,alaw`
+unless you set `codecs`. Each extension can have its own list too, such as
+`codecs: ulaw` for an old phone. Asterisk converts between them, so phones with
+different codecs can ring for the same call, and a call can go between any two.
+
+Google Voice's calls carry Opus. A phone that speaks Opus, such as
+Grandstream's WP816, gets it straight through with no conversion. Others get
+G.722 or ulaw, converted by Asterisk. Calls out offer Google the phone's own
+codec first, then the rest.
 
 ## Home Assistant and Jarvis
 

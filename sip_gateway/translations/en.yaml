@@ -7,6 +7,9 @@ configuration:
     description: Calls carry audio on UDP ports from here to the last audio port.
   rtp_end:
     name: Last audio port
+  codecs:
+    name: Codecs
+    description: "Codecs every extension offers, best first, separated by commas: any of opus, g722, ulaw, alaw, gsm. Default opus,g722,ulaw,alaw. Asterisk converts between them, so phones with different codecs can share a call. An extension can set its own codecs the same way."
   extensions:
     name: Extensions
     description: One entry per phone, softphone or app. Each signs in with its number as the user name and its password, which needs at least 8 characters.
