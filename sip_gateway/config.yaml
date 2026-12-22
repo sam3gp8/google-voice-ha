@@ -1,0 +1,45 @@
+name: Google Voice SIP gateway
+version: "0.1.0"
+slug: gv_sip_gateway
+description: >-
+  A SIP server for your phones, Home Assistant and Jarvis, with an experimental
+  Google Voice trunk.
+url: https://github.com/sam3gp8/google-voice-ha/tree/main/sip_gateway
+stage: experimental
+arch:
+  - aarch64
+  - amd64
+init: false
+startup: services
+boot: auto
+# Calls carry their audio on a range of UDP ports, which needs the host network.
+host_network: true
+options:
+  sip_port: 5070
+  rtp_start: 10000
+  rtp_end: 10100
+  extensions:
+    - number: "101"
+      name: Phone
+      password: ""
+  ring_on_incoming:
+    - "101"
+  google_voice_mode: "off"
+schema:
+  sip_port: port
+  rtp_start: port
+  rtp_end: port
+  extensions:
+    - number: match(^[1-9][0-9]{1,5}$)
+      name: str?
+      password: password
+  ring_on_incoming:
+    - match(^[1-9][0-9]{1,5}$)
+  home_assistant_extension: match(^[1-9][0-9]{1,5}$)?
+  home_assistant_host: str?
+  home_assistant_port: port?
+  google_voice_mode: list(off|gvsip)
+  google_voice_number: str?
+  google_refresh_token: password?
+  google_oauth_client_id: str?
+  google_oauth_client_secret: password?

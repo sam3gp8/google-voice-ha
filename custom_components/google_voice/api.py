@@ -13,6 +13,7 @@ from .const import API_BASE, CLIENT_PACKAGE, CLIENT_SIG, GOOG_API_KEY, RPC
 
 _TIMEOUT = aiohttp.ClientTimeout(total=30)
 _FOLDER_ALL = 1
+_READ_ONLY = frozenset({"sip_register_info", "account_get"})
 
 
 class GoogleVoiceError(Exception):
@@ -113,6 +114,12 @@ class GoogleVoiceClient:
         # look the same.
         body += pb.enc_varint(9, secrets.randbelow(10**14))
         await self._rpc("send_sms", body)
+
+    async def call_raw(self, method_key: str, body: bytes = b"") -> bytes:
+        """Call a read-only method and return Google's reply undecoded."""
+        if method_key not in _READ_ONLY:
+            raise ValueError(f"{method_key} is not a read-only method")
+        return await self._rpc(method_key, body)
 
     async def mark_all_read(self) -> None:
         await self._rpc("mark_all_read", b"")

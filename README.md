@@ -40,12 +40,24 @@ accounts.google.com, so remove it once you are signed in.
 - Two sensors show the number of unread conversations and the latest message.
   The latest message sensor has the `thread_id` as an attribute.
 
-The inbox is read once a minute. Calls are not supported.
+The inbox is read once a minute.
+
+## Calls (experimental)
+
+Calls are not supported yet. Two pieces are in place:
+
+- `google_voice.probe_calling`, a read-only action that asks Google how it
+  offers calling to your account and shows the reply with secrets hidden. Run
+  it from **Developer tools > Actions**. It places no call.
+- The [SIP gateway add-on](sip_gateway/DOCS.md), a SIP server for phones,
+  Jarvis and Home Assistant's VoIP integration, with an experimental Google
+  Voice trunk that Google may refuse.
 
 ## Tests
 
     pip install pytest-homeassistant-custom-component gpsoauth
     pytest
+    pytest sip_gateway   # the add-on; also places test calls if Asterisk is installed
 
 ## Releases
 
