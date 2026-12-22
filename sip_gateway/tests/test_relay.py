@@ -137,3 +137,20 @@ def test_body_is_untouched_and_length_recomputed():
 def test_bad_message_is_refused():
     with pytest.raises(relay.SipError):
         parse(b"REGISTER sip:x SIP/2.0\r\nno colon here\r\n\r\n")
+
+
+def test_log_lines_say_what_happened_without_full_numbers():
+    ok = parse(b"SIP/2.0 200 OK\r\nCSeq: 2 REGISTER\r\nContent-Length: 0\r\n\r\n")
+    assert "accepted the sign-in" in relay.describe(ok, "in")
+    refused = parse(b"SIP/2.0 403 Forbidden\r\nCSeq: 2 REGISTER\r\nContent-Length: 0\r\n\r\n")
+    assert relay.describe(refused, "in") == "Google Voice refused the sign-in: 403 Forbidden"
+    challenge = parse(b"SIP/2.0 401 Unauthorized\r\nCSeq: 1 REGISTER\r\nContent-Length: 0\r\n\r\n")
+    assert relay.describe(challenge, "in") is None
+    out = parse(b"INVITE sip:+15552345678@x SIP/2.0\r\nTo: <sip:+15552345678@x>\r\n"
+                b"CSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n")
+    assert relay.describe(out, "out") == "Outgoing call to …5678"
+    incoming = parse(b"INVITE sip:u@x SIP/2.0\r\nFrom: <sip:+15557654321@x>;tag=a\r\n"
+                     b"To: <sip:u@x>\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n")
+    assert relay.describe(incoming, "in") == "Incoming call from …4321"
+    busy = parse(b"SIP/2.0 486 Busy Here\r\nCSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n")
+    assert relay.describe(busy, "in") == "Google Voice answered the call: 486 Busy Here"

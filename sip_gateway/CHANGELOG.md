@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1]
+
+### Added
+- The log says whether Google Voice accepted the sign-in, and shows Asterisk's sign-in state every time it changes. Calls are logged with the last four digits of the number.
+
+### Changed
+- Asterisk loads only the modules the gateway uses and logs only notices, warnings and errors, so the log is a few lines instead of hundreds.
+- Calls to and from Google Voice prefer ulaw audio over Opus, which Alpine's Asterisk may not be able to convert.
+
 ## [0.2.0]
 
 ### Added

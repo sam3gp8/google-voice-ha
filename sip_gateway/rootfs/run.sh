@@ -26,14 +26,25 @@ if [ "$(jq -r '.google_voice_mode // "off"' "$OPTIONS")" = "web" ]; then
         --sign-in "$SIGN_IN" &
 fi
 
-asterisk -f -U asterisk -G asterisk -vv &
+asterisk -f -U asterisk -G asterisk &
 ASTERISK_PID=$!
 trap 'kill "$ASTERISK_PID" 2>/dev/null; kill 0' TERM INT
 
 stamp() { stat -c %Y "$SIGN_IN" 2>/dev/null || echo none; }
+# Asterisk's own state of the Google Voice sign-in: Registered, Rejected, ...
+registration() {
+    asterisk -rx "pjsip show registration google-voice" 2>/dev/null \
+        | awk '/^ *google-voice\//{print $3; exit}'
+}
 LAST="$(stamp)"
+STATE=""
 while kill -0 "$ASTERISK_PID" 2>/dev/null; do
     sleep 60
+    NOW_STATE="$(registration)"
+    if [ -n "$NOW_STATE" ] && [ "$NOW_STATE" != "$STATE" ]; then
+        STATE="$NOW_STATE"
+        echo "Google Voice sign-in: ${STATE}"
+    fi
     NOW="$(stamp)"
     if [ "$NOW" != "$LAST" ]; then
         LAST="$NOW"

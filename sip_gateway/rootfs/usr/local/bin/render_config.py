@@ -321,7 +321,10 @@ def _gvsip(opts: Options) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tls",
         "disallow=all",
-        "allow=opus,ulaw",
+        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
+        # which needs a codec module the Asterisk build may not have.
+        "allow=ulaw,opus",
+        "codec_prefs_incoming_offer=prefer: configured",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -378,7 +381,10 @@ def _web(opts: Options, sign_in: WebSignIn) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tcp",
         "disallow=all",
-        "allow=opus,ulaw",
+        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
+        # which needs a codec module the Asterisk build may not have.
+        "allow=ulaw,opus",
+        "codec_prefs_incoming_offer=prefer: configured",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -464,30 +470,86 @@ def _rtp(opts: Options, trunk: bool) -> str:
     return "\n".join(out) + "\n"
 
 
+# Only what the gateway uses. Loading everything, as Asterisk does by default,
+# fills the log with errors from modules that have no configuration here.
 MODULES = """\
 [modules]
-autoload=yes
-noload => chan_sip.so
-noload => chan_iax2.so
-noload => chan_dahdi.so
-noload => chan_mgcp.so
-noload => chan_skinny.so
-noload => chan_unistim.so
-noload => chan_alsa.so
-noload => chan_console.so
-noload => chan_ooh323.so
-noload => res_hep_pjsip.so
-noload => res_pjsip_phoneprov_provider.so
-noload => res_phoneprov.so
-noload => cdr_csv.so
-noload => cel_custom.so
+autoload=no
+; Configuration, timing, crypto
+load => res_sorcery_config.so
+load => res_sorcery_memory.so
+load => res_sorcery_astdb.so
+load => res_timing_timerfd.so
+; SIP
+load => res_pjproject.so
+load => res_pjsip.so
+load => res_pjsip_session.so
+load => res_pjsip_pubsub.so
+load => chan_pjsip.so
+load => res_pjsip_authenticator_digest.so
+load => res_pjsip_outbound_authenticator_digest.so
+load => res_pjsip_endpoint_identifier_user.so
+load => res_pjsip_endpoint_identifier_ip.so
+load => res_pjsip_registrar.so
+load => res_pjsip_outbound_registration.so
+load => res_pjsip_path.so
+load => res_pjsip_nat.so
+load => res_pjsip_sdp_rtp.so
+load => res_pjsip_caller_id.so
+load => res_pjsip_rfc3326.so
+load => res_pjsip_dtmf_info.so
+load => res_pjsip_dlg_options.so
+load => res_pjsip_logger.so
+; Audio
+load => res_rtp_asterisk.so
+load => res_srtp.so
+load => bridge_simple.so
+load => bridge_native_rtp.so
+load => chan_bridge_media.so
+load => codec_ulaw.so
+load => codec_alaw.so
+load => codec_a_mu.so
+load => codec_g722.so
+load => codec_resample.so
+load => format_pcm.so
+; Dialplan
+load => pbx_config.so
+load => app_dial.so
+load => app_verbose.so
+load => func_callerid.so
+load => func_cut.so
+"""
+
+# Asterisk core reads these and logs an error when they are missing, though
+# their defaults suit the gateway. Alpine's package ships none of them.
+QUIET_FILES = ("udptl.conf", "acl.conf", "features.conf", "ccss.conf",
+               "pjproject.conf", "stasis.conf")
+
+# Ring and busy tones for Congestion() and early media, North American.
+INDICATIONS = """\
+[general]
+country=us
+[us]
+description = United States / North America
+ringcadence = 2000,4000
+dial = 350+440
+busy = 480+620/500,0/500
+ring = 440+480/2000,0/4000
+congestion = 480+620/250,0/250
+"""
+
+ASTERISK = """\
+[options]
+; Only notices, warnings and errors in the add-on log. The relay and run.sh
+; log the Google Voice sign-in and calls themselves.
+verbose=0
 """
 
 LOGGER = """\
 [general]
 dateformat=%F %T
 [logfiles]
-console => notice,warning,error,verbose(1)
+console => notice,warning,error
 """
 
 
@@ -498,7 +560,14 @@ def has_trunk(opts: Options, sign_in: WebSignIn | None) -> bool:
 def render(opts: Options, sign_in: WebSignIn | None = None) -> dict[str, str]:
     """Return the files to write, by name."""
     trunk = has_trunk(opts, sign_in)
+    quiet = {name: "; Asterisk's defaults.\n" for name in QUIET_FILES}
     return {
+        **quiet,
+        "manager.conf": "[general]\nenabled=no\n",
+        "cdr.conf": "[general]\nenable=no\n",
+        "cel.conf": "[general]\nenable=no\n",
+        "indications.conf": INDICATIONS,
+        "asterisk.conf": ASTERISK,
         "pjsip.conf": _pjsip(opts, sign_in),
         "extensions.conf": _extensions(opts, trunk),
         "rtp.conf": _rtp(opts, trunk),

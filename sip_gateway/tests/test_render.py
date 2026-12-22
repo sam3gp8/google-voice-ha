@@ -131,3 +131,11 @@ def test_main_reads_the_sign_in_file(tmp_path, capsys):
     sign_in.unlink()
     assert rc.main(["render", str(options), str(tmp_path), str(sign_in)]) == 0
     assert "waiting for the Google Voice integration" in capsys.readouterr().out
+
+
+def test_asterisk_loads_only_what_it_needs_and_stays_quiet():
+    out = files()
+    assert "autoload=no" in out["modules.conf"]
+    assert "verbose=0" in out["asterisk.conf"]
+    for name in ("udptl.conf", "acl.conf", "manager.conf", "cdr.conf", "indications.conf"):
+        assert name in out

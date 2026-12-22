@@ -71,6 +71,16 @@ gateway as one more browser with its own device id.
 Until the integration has saved a sign-in, the log says it is waiting and only
 calls between extensions work.
 
+The add-on log says how the sign-in went:
+
+- `Google Voice accepted the sign-in. Calls can come in and go out.`
+- `Google Voice refused the sign-in: 403 Forbidden`, or another reason.
+- `Google Voice sign-in: Registered` (or `Rejected`, `Unregistered`), Asterisk's
+  own state, checked every minute and logged when it changes.
+
+Calls show up as `Outgoing call to …5678`, `Incoming call from …4321` and
+Google's answer, with only the last four digits.
+
 ### gvsip (old)
 
 Signs in to Google Voice's SIP service the way Obihai devices did, using
