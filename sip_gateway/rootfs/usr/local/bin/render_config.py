@@ -429,7 +429,26 @@ def _web(opts: Options, sign_in: WebSignIn) -> list[str]:
 # ------------------------------------------------------------ extensions.conf
 
 def _dial_target(opts: Options, number: str) -> str:
-    return "PJSIP/home-assistant" if number == opts.ha_extension else f"PJSIP/{number}"
+    if number == opts.ha_extension:
+        return "PJSIP/home-assistant"
+    # Every address the phone is signed in from, not only the first. After a
+    # restart that can be an old one, if the phone has moved in the meantime.
+    return f"${{PJSIP_DIAL_CONTACTS({number})}}"
+
+
+def _ring(opts: Options, numbers: tuple[str, ...]) -> list[str]:
+    """Dialplan steps, after the first, that ring numbers and end the call."""
+    targets = [_dial_target(opts, n) for n in numbers]
+    return [
+        f' same => n,GotoIf($["{"".join(targets)}"=""]?offline)',
+        f" same => n,Dial({'&'.join(targets)},30)",
+        " same => n,Hangup()",
+        f" same => n(offline),Log(WARNING,Call not delivered: {' and '.join(numbers)}"
+        " not signed in to the gateway)",
+        # 404, which only says that this device can't take the call. Without a
+        # cause it is 603, which asks the caller's side to stop ringing others.
+        " same => n,Hangup(3)",
+    ]
 
 
 def _extensions(opts: Options, trunk: bool) -> str:
@@ -442,7 +461,7 @@ def _extensions(opts: Options, trunk: bool) -> str:
         "[internal]",
     ]
     for ext in opts.extensions:
-        out += [f"exten => {ext.number},1,Dial(PJSIP/{ext.number},30)", " same => n,Hangup()"]
+        out += [f"exten => {ext.number},1,NoOp()", *_ring(opts, (ext.number,))]
     if opts.ha_extension:
         out += [f"exten => {opts.ha_extension},1,Dial(PJSIP/home-assistant,30)",
                 " same => n,Hangup()"]
@@ -473,12 +492,10 @@ def _extensions(opts: Options, trunk: bool) -> str:
         ]
     out += ["", "[from-google-voice]"]
     if trunk:
-        targets = "&".join(_dial_target(opts, n) for n in opts.ring_on_incoming)
         out += [
             # GVSIP adds a suffix to the caller's number; keep the number only.
             "exten => s,1,Set(CALLERID(num)=${CUT(CALLERID(num),.,1)})",
-            f" same => n,Dial({targets},30)",
-            " same => n,Hangup()",
+            *_ring(opts, opts.ring_on_incoming),
             # Google calls the registered contact, whose user part is the
             # account's number (GVSIP) or its long sign-in name (web).
             "exten => _[-_+0-9A-Za-z].,1,Goto(s,1)",
@@ -572,7 +589,12 @@ ring = 440+480/2000,0/4000
 congestion = 480+620/250,0/250
 """
 
+# The add-on's /data folder is kept when the container is replaced. Asterisk's
+# database there holds the phones' registrations, so calls reach them right
+# after a restart instead of when each phone next signs in.
 ASTERISK = """\
+[directories]
+astdbdir => /data/asterisk
 [options]
 ; Only notices, warnings and errors in the add-on log. The relay and run.sh
 ; log the Google Voice sign-in and calls themselves.

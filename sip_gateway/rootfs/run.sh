@@ -17,10 +17,12 @@ if ! render; then
     exit 1
 fi
 
+# /data/asterisk holds Asterisk's database (astdbdir), so phone registrations
+# survive a restart or an update of the add-on. Everything else is discarded.
 mkdir -p /var/run/asterisk /var/lib/asterisk /var/spool/asterisk /var/log/asterisk \
-    /var/cache/asterisk
+    /var/cache/asterisk /data/asterisk
 chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk /var/spool/asterisk \
-    /var/log/asterisk /var/run/asterisk /var/cache/asterisk 2>/dev/null || true
+    /var/log/asterisk /var/run/asterisk /var/cache/asterisk /data/asterisk 2>/dev/null || true
 
 if [ "$(jq -r '.google_voice_mode // "off"' "$OPTIONS")" = "web" ]; then
     RELAY_PORT="$(jq -r '.relay_port // 5090' "$OPTIONS")"
@@ -30,7 +32,16 @@ fi
 
 asterisk -f -U asterisk -G asterisk &
 ASTERISK_PID=$!
-trap 'kill "$ASTERISK_PID" 2>/dev/null; kill 0' TERM INT
+# Let Asterisk finish by itself, with the relay still up so it can sign out of
+# Google, before stopping the rest.
+stop() {
+    trap '' TERM INT
+    kill "$ASTERISK_PID" 2>/dev/null || true
+    wait "$ASTERISK_PID" || true
+    kill 0
+    exit 0
+}
+trap stop TERM INT
 
 stamp() { stat -c %Y "$SIGN_IN" 2>/dev/null || echo none; }
 # Asterisk's own state of the Google Voice sign-in: Registered, Rejected, ...
@@ -41,7 +52,9 @@ registration() {
 LAST="$(stamp)"
 STATE=""
 while kill -0 "$ASTERISK_PID" 2>/dev/null; do
-    sleep 60
+    # In the background, because the shell only handles a stop between commands.
+    sleep 60 &
+    wait $! || true
     NOW_STATE="$(registration)"
     if [ -n "$NOW_STATE" ] && [ "$NOW_STATE" != "$STATE" ]; then
         STATE="$NOW_STATE"

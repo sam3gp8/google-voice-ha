@@ -50,17 +50,17 @@ def gateway():
 
     def start(raw, files=None):
         etc = tmp_path / "etc"
-        etc.mkdir()
+        etc.mkdir(exist_ok=True)
         for name, text in (files or rc.render(rc.parse_options(raw))).items():
             (etc / name).write_text(text)
-        dirs = {d: tmp_path / d for d in ("lib", "spool", "run", "log")}
+        dirs = {d: tmp_path / d for d in ("lib", "data", "spool", "run", "log")}
         for path in dirs.values():
-            path.mkdir()
+            path.mkdir(exist_ok=True)
         conf = etc / "asterisk.conf"
         conf.write_text(
             "[directories]\n"
             f"astetcdir => {etc}\nastmoddir => {MODULES}\n"
-            f"astvarlibdir => {dirs['lib']}\nastdbdir => {dirs['lib']}\n"
+            f"astvarlibdir => {dirs['lib']}\nastdbdir => {dirs['data']}\n"
             f"astkeydir => {dirs['lib']}\nastdatadir => /usr/share/asterisk\n"
             f"astspooldir => {dirs['spool']}\nastrundir => {dirs['run']}\n"
             f"astlogdir => {dirs['log']}\n[options]\n")
@@ -79,6 +79,15 @@ def gateway():
             time.sleep(1)
         return cli
 
+    def replace(raw):
+        """Stop the gateway and start it in a new container: only /data is kept."""
+        started[-1].terminate()
+        started[-1].wait(10)
+        for name in ("etc", "lib", "spool", "run", "log"):
+            shutil.rmtree(tmp_path / name)
+        return start(raw)
+
+    start.replace = replace
     yield start
     for proc in started:
         proc.terminate()
@@ -107,6 +116,55 @@ def test_extensions_register_and_call_each_other(gateway):
     finally:
         caller.close()
         callee.close()
+
+
+def test_phones_stay_registered_when_the_container_is_replaced(gateway):
+    gateway(options())
+    phone, caller = UA("101", "secret-101", SIP_PORT), UA("102", "secret-102", SIP_PORT)
+    try:
+        assert phone.register().startswith("SIP/2.0 200")
+        gateway.replace(options())
+        caller.register()
+        thread, ring = in_thread(phone.wait_for_invite)  # without signing in again
+        final = caller.call("101")
+        thread.join()
+        assert ring["value"]["from"].startswith('"Jarvis" <sip:102@')
+        assert final.startswith("SIP/2.0 486")
+    finally:
+        phone.close()
+        caller.close()
+
+
+def test_a_phone_that_moved_during_a_restart_still_rings(gateway):
+    """The old address is restored too, and must not take the call alone."""
+    gateway(options())
+    before = UA("101", "secret-101", SIP_PORT)
+    before.register()
+    before.close()
+    gateway.replace(options())
+    after, caller = UA("101", "secret-101", SIP_PORT), UA("102", "secret-102", SIP_PORT)
+    try:
+        after.register()
+        caller.register()
+        thread, answered = in_thread(after.answer_call)
+        final = caller.call("101")
+        thread.join()
+        assert final.startswith("SIP/2.0 200")
+        assert after.hang_up(answered["value"]).startswith("SIP/2.0 200")
+    finally:
+        after.close()
+        caller.close()
+
+
+def test_calling_a_phone_that_is_not_signed_in(gateway):
+    gateway(options())
+    caller = UA("101", "secret-101", SIP_PORT)
+    try:
+        caller.register()
+        # Not 603, which would tell Google to stop ringing other devices.
+        assert caller.call("102").startswith("SIP/2.0 404")
+    finally:
+        caller.close()
 
 
 def test_wrong_password_is_refused(gateway):
@@ -339,3 +397,20 @@ def test_one_call_rings_phones_with_different_codecs(gateway, google):
     finally:
         desk.close()
         kitchen.close()
+
+
+def test_google_call_rings_the_phone_that_is_signed_in(gateway, google):
+    opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT,
+                                    ring_on_incoming=["101", "102"]))
+    gateway_with(gateway, opts)
+    google.run(_wait(google.registered.wait()), timeout=20)
+    phone = UA("102", "secret-102", SIP_PORT)  # 101 is not signed in
+    try:
+        phone.register()
+        target = re.search(r"<([^>]+)>", google.contact).group(1)
+        thread, answered = in_thread(lambda: phone.answer_call(codec="opus"))
+        google.run(_future_call(google, google.invite(target, "call-one")))
+        thread.join()
+        assert google.run(_bye_after(google, phone, answered["value"])).start.startswith("BYE ")
+    finally:
+        phone.close()
