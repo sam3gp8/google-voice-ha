@@ -111,6 +111,10 @@ def test_answered_call_plays_the_message_and_hangs_up(gateway, google, api):  # 
     invites = [m for m in google.received if m.start.startswith("INVITE")]
     assert invites[0].start == f"INVITE sip:{NUMBER}@{rc.WEB_SIP_DOMAIN} SIP/2.0"
     assert any(m.start.startswith("BYE") for m in google.received)
+    # Google hides the account's number from the other side if this says Anonymous.
+    for invite in invites:
+        assert invite.values("from")[0].startswith(f"<sip:{SIGN_IN.username}@")
+        assert not invite.values("privacy")
     assert list(made.audio.iterdir()) == []
 
 
@@ -139,6 +143,23 @@ def test_nobody_answers_and_only_one_call_at_a_time(gateway, google, api, monkey
     assert any(m.start.startswith("CANCEL") for m in google.received)
     google.answers["INVITE"] = "486 Busy Here"
     assert made.call()[1]["status"] == "busy"  # free again
+
+
+def test_hiding_the_number(gateway, google, api):  # noqa: F811
+    """From phones and from Home Assistant alike, and still from the account."""
+    made = api(hide_caller_id=True)
+    start(gateway, google, made)
+    phone = UA("101", "secret-101", SIP_PORT)
+    try:
+        phone.register()
+        assert phone.call("5552345678").startswith("SIP/2.0 486")
+    finally:
+        phone.close()
+    assert made.call()[1]["status"] == "busy"
+    senders = [m.values("from")[0] for m in google.received if m.start.startswith("INVITE")]
+    assert len(senders) >= 2
+    for sender in senders:
+        assert sender.startswith(f'"Anonymous" <sip:{SIGN_IN.username}@{rc.WEB_SIP_DOMAIN}>')
 
 
 def test_refused_requests_place_no_call(google, api):  # noqa: F811

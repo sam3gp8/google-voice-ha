@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0]
+
+### Added
+- The `hide_caller_id` option (**Hide my number**) makes all calls out show up as a private number, from phones and from Home Assistant. It is off by default, because many phones block private callers.
+
+### Fixed
+- Calls from `google_voice.place_call` showed up as a private number, which many phones block. The gateway sent Google the name "Anonymous" with them. They now go out the same way as calls from a phone on the gateway, which show your Google Voice number.
+
+### Changed
+- The result of a completed call says that the message may have gone to voicemail.
+
 ## [0.4.0]
 
 ### Added

@@ -99,7 +99,7 @@ class Call:
         now = time.monotonic()
         if self.answered_at:
             status = "completed" if self.played else "hung_up"
-            reason = ("The whole message was played" if self.played
+            reason = ("The whole message was played, to a person or to voicemail" if self.played
                       else "The call ended before the message was finished")
         elif self.cause in _BUSY:
             status, reason = "busy", "The line is busy"
@@ -214,7 +214,8 @@ class CallApi:
         self._busy = True
         try:
             samples = read_wav(await request.read())
-            return web.json_response(await self._call(number, samples))
+            return web.json_response(await self._call(
+                number, samples, hide=options.get("hide_caller_id") is True))
         except ValueError as err:
             return _error(400, str(err))
         except ManagerError as err:
@@ -223,7 +224,7 @@ class CallApi:
         finally:
             self._busy = False
 
-    async def _call(self, number: str, samples: bytes) -> dict:
+    async def _call(self, number: str, samples: bytes, *, hide: bool) -> dict:
         call = Call(secrets.token_hex(8))
         self._audio_dir.mkdir(parents=True, exist_ok=True)
         audio = self._audio_dir / f"{call.call_id}.sln16"
@@ -236,6 +237,10 @@ class CallApi:
                 "ActionID": call.call_id,
                 "ChannelId": call.call_id,
                 "Channel": f"PJSIP/{number}@google-voice",
+                # Google shows the account's own number, whatever is set here. But
+                # with nothing set, Asterisk names the caller "Anonymous", and
+                # Google then hides the number.
+                **({} if hide else {"CallerID": "<0>"}),
                 "Context": "announce", "Exten": "s", "Priority": "1",
                 "Timeout": str(RING_SECONDS * 1000),
                 "Codecs": "opus",

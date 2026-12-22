@@ -81,7 +81,10 @@ call_numbers:
 | `tts_entity` | The voice, such as `tts.piper`. Home Assistant's default if left out. |
 | `language`   | The voice's language, if it has several.                      |
 
-There is no caller ID field. Google Voice always shows your own number.
+There is no caller ID field. Calls go out from your Google Voice number. If they
+show up as a private number, update the add-on to 0.5.0 or later, and check that
+[`hide_caller_id`](#hide-your-number) is off here and **Anonymous Caller ID** is
+off in Google Voice's settings under **Calls**.
 
 The action finishes when the call has ended, which can take a few minutes, and
 returns `call_id`, `number`, `status`, `answered`, `duration` (seconds since the
@@ -101,7 +104,8 @@ that is not allowed, a gateway that is not running, or another call that Home
 Assistant has in progress. It places one call at a time.
 
 - **Voicemail** counts as answered, because the gateway can't tell it from a
-  person. The message starts after 1.5 seconds of silence, or 20 seconds at the
+  person. A phone that blocks the call often sends it to voicemail, so
+  `completed` does not mean that the phone rang. The message starts after 1.5 seconds of silence, or 20 seconds at the
   latest, so a greeting can finish first. A greeting with a long pause, or one
   longer than that, cuts off the start of the message.
 - **One way only.** The gateway doesn't listen to what the other side says.
@@ -153,6 +157,14 @@ The add-on log says how the sign-in went:
 
 Calls show up as `Outgoing call to …5678`, `Incoming call from …4321` and
 Google's answer, with only the last four digits.
+
+### Hide your number
+
+Calls out show your Google Voice number. Turn on `hide_caller_id` to make them
+show up as a private number instead, both from phones and from
+`google_voice.place_call`. Many phones block private callers or send them
+straight to voicemail, so some calls will not get through. Texts always show
+your number.
 
 ### gvsip (old)
 
