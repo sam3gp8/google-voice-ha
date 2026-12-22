@@ -23,3 +23,37 @@ probe_calling:
   description: >-
     Read-only. Asks Google how this account would sign in for calls and shows
     the reply with secrets hidden. Places no call.
+
+place_call:
+  name: Place call
+  description: >-
+    Call a US or Canadian number from your Google Voice number, speak a message
+    and hang up. Needs the SIP gateway add-on, with the number in its
+    call_numbers option. Finishes when the call has ended and returns how it
+    went.
+  fields:
+    number:
+      description: The number to call.
+      required: true
+      example: "+15551234567"
+      selector:
+        text:
+    message:
+      description: What to say, as plain text.
+      required: true
+      example: "The garage door is still open."
+      selector:
+        text:
+          multiline: true
+    tts_entity:
+      name: Voice
+      description: The text-to-speech entity that says it. Home Assistant's default if empty.
+      example: tts.piper
+      selector:
+        entity:
+          domain: tts
+    language:
+      description: The language of the voice, if it has more than one.
+      example: en-US
+      selector:
+        text:

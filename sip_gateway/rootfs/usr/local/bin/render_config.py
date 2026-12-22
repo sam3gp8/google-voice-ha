@@ -15,9 +15,12 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from call_rules import ANY, NumberRefused, check_number
 
 # Google Voice's SIP service as used by Obihai devices and Asterisk's GVSIP
 # support. Google asked in 2018 that Asterisk stop using it, so it is only
@@ -36,6 +39,12 @@ _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]+")
 _E164 = re.compile(r"\+[1-9][0-9]{6,14}")
 _HOST = re.compile(r"[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]")
 MIN_PASSWORD = 8
+
+# Ports on this machine only, for calls Home Assistant starts. The integration
+# knows the first one (GATEWAY_URL in place_call.py), so they are not options.
+CALL_API_PORT = 5091
+MANAGER_PORT = 5092
+MANAGER_SECRET_FILE = "manager_secret"
 
 
 class OptionError(ValueError):
@@ -66,6 +75,7 @@ class Options:
     gv_client_id: str | None
     gv_client_secret: str | None
     relay_port: int = 5090
+    call_numbers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +129,20 @@ def _phone(value) -> str:
     if not _E164.fullmatch(digits):
         raise OptionError("google_voice_number must be a phone number such as +15551234567")
     return digits
+
+
+def _call_numbers(values) -> tuple[str, ...]:
+    numbers = []
+    for value in values or []:
+        value = _text(value, "call_numbers")
+        if value.lower() == ANY:
+            numbers.append(ANY)
+            continue
+        try:
+            numbers.append(check_number(value))
+        except NumberRefused as err:
+            raise OptionError(f"call_numbers has {value!r}: {err}") from err
+    return tuple(dict.fromkeys(numbers))
 
 
 # Codecs Asterisk can convert between, so phones that speak different ones can
@@ -196,6 +220,11 @@ def parse_options(raw: dict) -> Options:
     relay_port = _port(raw, "relay_port", 5090)
     if relay_port in (sip_port, sip_port + 1) or rtp_start <= relay_port <= rtp_end:
         raise OptionError("relay_port must differ from sip_port, sip_port + 1 and the RTP range")
+    taken = {sip_port, sip_port + 1, relay_port, *range(rtp_start, rtp_end + 1)}
+    if taken & {CALL_API_PORT, MANAGER_PORT}:
+        raise OptionError(f"ports {CALL_API_PORT} and {MANAGER_PORT} are used for calls Home "
+                          "Assistant starts, so sip_port, relay_port and the RTP range must "
+                          "avoid them")
     gv = dict(gv_number=None, gv_refresh_token=None, gv_client_id=None, gv_client_secret=None)
     if gv_mode == "gvsip":
         gv = dict(
@@ -212,7 +241,8 @@ def parse_options(raw: dict) -> Options:
         sip_port=sip_port, rtp_start=rtp_start, rtp_end=rtp_end,
         extensions=tuple(extensions), ring_on_incoming=ring,
         ha_extension=ha_extension, ha_host=ha_host, ha_port=ha_port,
-        gv_mode=gv_mode, relay_port=relay_port, **gv,
+        gv_mode=gv_mode, relay_port=relay_port,
+        call_numbers=_call_numbers(raw.get("call_numbers")), **gv,
     )
 
 
@@ -500,8 +530,34 @@ def _extensions(opts: Options, trunk: bool) -> str:
             # account's number (GVSIP) or its long sign-in name (web).
             "exten => _[-_+0-9A-Za-z].,1,Goto(s,1)",
         ]
+    if trunk and opts.call_numbers:
+        out += [
+            "",
+            "; Calls Home Assistant starts, once answered. See gv_call_api.py.",
+            "[announce]",
+            # Let a person say hello, or a voicemail greeting finish: go on after
+            # 1.5 seconds of silence, or after 20 seconds in any case.
+            "exten => s,1,WaitForSilence(1500,1,20)",
+            " same => n,Playback(${GV_MESSAGE})",
+            " same => n,UserEvent(MessagePlayed,CallID: ${GV_CALL_ID},Status: ${PLAYBACKSTATUS})",
+            " same => n,Wait(1)",
+            " same => n,Hangup()",
+        ]
     out.append("")
     return "\n".join(out)
+
+
+def _manager(secret: str | None) -> str:
+    """Asterisk's manager, for gv_call_api.py on this machine and nothing else."""
+    if not secret:
+        return "[general]\nenabled=no\n"
+    return "\n".join([
+        "[general]", "enabled=yes", "webenabled=no", "bindaddr=127.0.0.1",
+        f"port={MANAGER_PORT}", "",
+        "[calls]", f"secret={secret}",
+        "deny=0.0.0.0/0.0.0.0", "permit=127.0.0.1/255.255.255.255",
+        "read=call,user", "write=call,originate", "",
+    ])
 
 
 def _rtp(opts: Options, trunk: bool) -> str:
@@ -569,12 +625,17 @@ load => app_dial.so
 load => app_verbose.so
 load => func_callerid.so
 load => func_cut.so
+; Calls Home Assistant starts
+load => app_waitforsilence.so
+load => app_playback.so
+load => app_userevent.so
+load => format_sln.so
 """
 
 # Asterisk core reads these and logs an error when they are missing, though
 # their defaults suit the gateway. Alpine's package ships none of them.
 QUIET_FILES = ("udptl.conf", "acl.conf", "features.conf", "ccss.conf",
-               "pjproject.conf", "stasis.conf")
+               "pjproject.conf", "stasis.conf", "dsp.conf")
 
 # Ring and busy tones for Congestion() and early media, North American.
 INDICATIONS = """\
@@ -613,13 +674,14 @@ def has_trunk(opts: Options, sign_in: WebSignIn | None) -> bool:
     return opts.gv_mode == "gvsip" or (opts.gv_mode == "web" and sign_in is not None)
 
 
-def render(opts: Options, sign_in: WebSignIn | None = None) -> dict[str, str]:
+def render(opts: Options, sign_in: WebSignIn | None = None,
+           manager_secret: str | None = None) -> dict[str, str]:
     """Return the files to write, by name."""
     trunk = has_trunk(opts, sign_in)
     quiet = {name: "; Asterisk's defaults.\n" for name in QUIET_FILES}
     return {
         **quiet,
-        "manager.conf": "[general]\nenabled=no\n",
+        "manager.conf": _manager(manager_secret if opts.call_numbers else None),
         "cdr.conf": "[general]\nenable=no\n",
         "cel.conf": "[general]\nenable=no\n",
         "indications.conf": INDICATIONS,
@@ -649,7 +711,20 @@ def summary(opts: Options, sign_in: WebSignIn | None = None) -> str:
                      "sign-in for calls. Only calls between extensions work until then.")
     else:
         lines.append("Google Voice: off. Only calls between extensions work.")
+    if opts.call_numbers and opts.gv_mode != "off":
+        lines.append("Home Assistant can call "
+                     + ("any US or Canadian number." if ANY in opts.call_numbers else
+                        ", ".join(f"…{n[-4:]}" for n in opts.call_numbers) + "."))
     return "\n".join(lines)
+
+
+def _manager_secret(target: Path) -> str:
+    """The manager's password, made up once so that a reload does not change it."""
+    path = target / MANAGER_SECRET_FILE
+    if not path.is_file():
+        path.touch(mode=0o600)
+        path.write_text(secrets.token_hex(24))
+    return path.read_text()
 
 
 def main(argv: list[str]) -> int:
@@ -668,7 +743,7 @@ def main(argv: list[str]) -> int:
         except (OptionError, ValueError, AttributeError) as err:
             print(f"Call sign-in problem: {err}", file=sys.stderr)
     target = Path(argv[2])
-    for name, text in render(opts, sign_in).items():
+    for name, text in render(opts, sign_in, _manager_secret(target)).items():
         path = target / name
         path.write_text(text)
         path.chmod(0o640)

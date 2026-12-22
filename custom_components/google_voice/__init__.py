@@ -17,6 +17,7 @@ from .const import (
     CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_EMAIL, CONF_MASTER_TOKEN, DOMAIN,
 )
 from .coordinator import GoogleVoiceCoordinator
+from .place_call import async_register as async_register_place_call
 from .sip_sign_in import SignInKeeper
 
 PLATFORMS = [Platform.SENSOR]
@@ -53,6 +54,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     # Read-only: shows how Google offers calling to the account. Places no call.
     hass.services.async_register(
         DOMAIN, "probe_calling", _probe_calling, supports_response=SupportsResponse.ONLY)
+    async_register_place_call(hass)
     # notify.google_voice takes phone numbers as targets, which notify entities
     # do not support, so it is loaded as a classic notify service.
     hass.async_create_task(

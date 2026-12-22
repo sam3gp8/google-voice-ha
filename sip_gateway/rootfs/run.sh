@@ -7,6 +7,7 @@ set -e
 OPTIONS=/data/options.json
 SIGN_IN=/homeassistant/.storage/google_voice.sip_sign_in
 RENDER=/usr/local/bin/render_config.py
+CALL_KEY=/homeassistant/.storage/google_voice.call_gateway
 
 render() {
     python3 "$RENDER" "$OPTIONS" /etc/asterisk "$SIGN_IN"
@@ -32,6 +33,12 @@ fi
 
 asterisk -f -U asterisk -G asterisk &
 ASTERISK_PID=$!
+
+# Places the calls Home Assistant asks for. The ports are in render_config.py.
+python3 /usr/local/bin/gv_call_api.py --port 5091 --manager-port 5092 \
+    --options "$OPTIONS" --key "$CALL_KEY" \
+    --manager-secret /etc/asterisk/manager_secret --audio-dir /var/spool/asterisk/gv-calls &
+
 # Let Asterisk finish by itself, with the relay still up so it can sign out of
 # Google, before stopping the rest.
 stop() {

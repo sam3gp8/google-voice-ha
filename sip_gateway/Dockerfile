@@ -11,6 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY rootfs /
-RUN chmod a+x /run.sh /usr/local/bin/render_config.py /usr/local/bin/gv_ws_relay.py
+RUN chmod a+x /run.sh /usr/local/bin/render_config.py /usr/local/bin/gv_ws_relay.py \
+        /usr/local/bin/gv_call_api.py
 
 CMD [ "/run.sh" ]
