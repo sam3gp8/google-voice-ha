@@ -8,6 +8,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
 from custom_components.google_voice import protolite as pb
 from custom_components.google_voice.api import normalize_number
@@ -285,31 +286,74 @@ SIP_INFO = f"{API_BASE}{RPC['sip_register_info']}?alt=proto"
 ACCOUNT = f"{API_BASE}{RPC['account_get']}?alt=proto"
 
 
-async def test_probe_calling_hides_secrets(hass, aioclient_mock, mint):
+DEVICE_ID = "web-device-0123456789abcd"
+ACCOUNT_REPLY = pb.enc_msg(1, (
+    pb.enc_str(1, "+15552349609")
+    + pb.enc_msg(3, pb.enc_msg(5, pb.enc_str(1, DEVICE_ID) + pb.enc_varint(2, 3)
+                               + pb.enc_str(3, "Chrome") + pb.enc_varint(6, 2)
+                               + pb.enc_varint(7, 2))
+                 + pb.enc_msg(6, pb.enc_varint(1, 2)))
+    + pb.enc_msg(4, pb.enc_msg(4, pb.enc_varint(1, 1) + pb.enc_varint(10, 1)))
+    + pb.enc_msg(13, pb.enc_str(1, "v" * 16))
+))
+SIP_REPLY = (
+    pb.enc_str(1, "wss://web.voice.telephony.goog/websocket")
+    + pb.enc_str(2, "ya29.a0AfH6SM" + "x" * 80)
+    + pb.enc_msg(3, pb.enc_str(1, "sip:+15552345678@voice.telephony.goog")
+                 + pb.enc_varint(2, 3600))
+    + pb.enc_str(4, "+15552345678")
+)
+
+
+def reply_to(accepted: bytes, content: bytes):
+    async def side_effect(method, url, data):
+        if data == accepted:
+            return AiohttpClientMockResponse(method, url, response=content)
+        return AiohttpClientMockResponse(
+            method, url, status=400,
+            text='voice_error: {"error_code":"INVALID_ARGUMENT"}')
+    return side_effect
+
+
+async def test_probe_calling_finds_the_request_google_accepts(hass, aioclient_mock, mint):
     await loaded_entry(hass, aioclient_mock)
-    reply = (
-        pb.enc_str(1, "wss://web.voice.telephony.goog/websocket")
-        + pb.enc_str(2, "ya29.a0AfH6SM" + "x" * 80)
-        + pb.enc_msg(3, pb.enc_str(1, "sip:+15552345678@voice.telephony.goog")
-                     + pb.enc_varint(2, 3600))
-        + pb.enc_str(4, "+15552345678")
-    )
-    aioclient_mock.post(SIP_INFO, content=reply)
-    aioclient_mock.post(ACCOUNT, status=400, text="Request contains an invalid argument.")
+    aioclient_mock.post(ACCOUNT, side_effect=reply_to(pb.enc_varint(2, 1), ACCOUNT_REPLY))
+    accepted = pb.enc_varint(1, 3) + pb.enc_str(2, DEVICE_ID)
+    aioclient_mock.post(SIP_INFO, side_effect=reply_to(accepted, SIP_REPLY))
     result = await hass.services.async_call(
         DOMAIN, "probe_calling", {}, blocking=True, return_response=True)
-    info = result["sip_register_info"]
-    text = repr(result)
-    assert "x" * 40 not in text and "2345678" not in text
-    assert info["addresses"] == [
+
+    assert result["calling"] == {
+        "linked_voip_devices": [{
+            "id_ends": "…abcd", "client_type": "web", "name": "Chrome",
+            "inbound_calls": "enabled", "outbound_calls": "enabled"}],
+        "prefer_voip": "enabled",
+        "supported_actions": {"click_to_call": True, "arbitrary_number_dialing": "supported"},
+    }
+    attempts = result["sip_register_info"]
+    assert [a["request"] for a in attempts] == [
+        "empty", "client type web", "flag like account/get", "web device 1 as field 1",
+        "client type web and web device 1"]
+    assert attempts[0]["error"] == 'HTTP 400: voice_error: {"error_code":"INVALID_ARGUMENT"}'
+    found = attempts[-1]
+    assert found["addresses"] == [
         "wss://web.voice.telephony.goog/websocket", "sip:+…5678@voice.telephony.goog"]
-    assert info["fields"][1]["value"] == "<hidden, 93 characters>"
-    assert info["fields"][2]["value"][1] == {"field": 2, "value": 3600}
-    assert info["fields"][3]["value"] == "…5678"
-    assert "invalid argument" in result["account_get"]["error"]
-    # Only read methods were called.
-    assert {str(call[1]).split("voiceclient/")[1] for call in aioclient_mock.mock_calls[1:]} == {
-        "sipregisterinfo/get?alt=proto", "account/get?alt=proto"}
+    assert found["fields"][1]["value"] == "<hidden, 93 characters>"
+    assert found["fields"][3]["value"] == "…5678"
+    text = repr(result)
+    assert "x" * 40 not in text and "2345678" not in text and DEVICE_ID not in text
+    assert "note" not in result
+
+
+async def test_probe_calling_without_a_web_device(hass, aioclient_mock, mint):
+    await loaded_entry(hass, aioclient_mock)
+    aioclient_mock.post(ACCOUNT, status=400, text="Request contains an invalid argument.")
+    aioclient_mock.post(SIP_INFO, status=400, text="bad")
+    result = await hass.services.async_call(
+        DOMAIN, "probe_calling", {}, blocking=True, return_response=True)
+    assert "invalid argument" in result["calling"]["error"]
+    assert len(result["sip_register_info"]) == 3
+    assert "voice.google.com" in result["note"]
 
 
 async def test_probe_calling_needs_sign_in(hass):
