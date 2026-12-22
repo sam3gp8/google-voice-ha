@@ -31,10 +31,46 @@ def test_split_stream_handles_keepalives_and_bodies():
 
 def test_register_goes_out_as_a_browser_would():
     out = rewriter().outgoing(parse(REGISTER))
-    assert out.values("via") == ["SIP/2.0/WSS abc.invalid;rport;branch=z9hG4bKabc"]
+    assert out.values("via") == ["SIP/2.0/WSS abc.invalid;rport;keep;branch=z9hG4bKabc"]
     assert out.values("route") == []
     assert out.values("contact") == ["<sip:user@abc.invalid;transport=wss;line=xyz>;reg-id=1"]
     assert out.values("x-google-client-info") == [relay.CLIENT_INFO]
+
+
+def test_register_carries_the_web_apps_contact_parameters(tmp_path):
+    sign_in = tmp_path / "sign_in.json"
+    sign_in.write_text('{"data": {"device_id": "AbCdEf123456", '
+                       '"instance_id": "3BF6BA1D-F42D-D5E9-291F-4DE970135203"}}')
+    params = relay.Relay("ws://x", "127.0.0.1", 5090, sign_in=sign_in)._register_params()
+    rw = Rewriter("127.0.0.1", 5090, fake_host="abc.invalid", register_params=params)
+    contact = rw.outgoing(parse(REGISTER.replace(b";reg-id=1", b""))).values("contact")[0]
+    assert contact == (
+        '<sip:user@abc.invalid;transport=wss;line=xyz>;reg-id=1'
+        ';+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"'
+        ';+sip.instance="<urn:uuid:3BF6BA1D-F42D-D5E9-291F-4DE970135203>"'
+        ';device-id="AbCdEf123456"')
+    user_agent = parse(REGISTER.replace(b"Content-Length", b"User-Agent: Asterisk\r\nContent-Length"))
+    assert rw.outgoing(user_agent).values("user-agent") == [relay.WEB_USER_AGENT]
+
+
+def test_service_route_goes_on_new_calls_only():
+    rw = rewriter()
+    rw.outgoing(parse(REGISTER))
+    ok = rw.incoming(parse(
+        b"SIP/2.0 200 OK\r\nVia: SIP/2.0/WSS abc.invalid;branch=z9hG4bKabc\r\n"
+        b"Require: outbound\r\nService-Route: <sip:203.0.113.5:443;transport=udp;lr;uri-econt=x>\r\n"
+        b"CSeq: 1 REGISTER\r\nContent-Length: 0\r\n\r\n"))
+    assert ok.values("service-route") == []
+    invite = rw.outgoing(parse(
+        b"INVITE sip:+15552345678@web.c.pbx.voice.sip.google.com SIP/2.0\r\n"
+        b"Via: SIP/2.0/TCP 127.0.0.1:5070;branch=z9hG4bKi\r\n"
+        b"Route: <sip:127.0.0.1:5090;transport=tcp;lr>\r\nTo: <sip:+15552345678@x>\r\n"
+        b"CSeq: 1 INVITE\r\nContent-Length: 0\r\n\r\n"))
+    assert invite.values("route") == ["<sip:203.0.113.5:443;transport=udp;lr;uri-econt=x>"]
+    in_call = rw.outgoing(parse(
+        b"BYE sip:peer@x SIP/2.0\r\nVia: SIP/2.0/TCP 127.0.0.1:5070;branch=z9hG4bKb\r\n"
+        b"To: <sip:peer@x>;tag=1\r\nCSeq: 2 BYE\r\nContent-Length: 0\r\n\r\n"))
+    assert in_call.values("route") == []
 
 
 def test_reply_comes_back_as_asterisk_sent_it():

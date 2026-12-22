@@ -11,6 +11,7 @@ from aiohttp import WSMsgType, web
 from gv_ws_relay import parse
 
 REALM = "web.c.pbx.voice.sip.google.com"
+SERVICE_ROUTE = "sip:203.0.113.5:443;transport=udp;lr;uri-econt=test"
 
 # A WebRTC offer such as Google's: ICE, DTLS and rtcp-mux.
 WEBRTC_SDP = (
@@ -97,11 +98,14 @@ class FakeGoogle:
             if not auth or not self._digest_ok(auth, "REGISTER"):
                 await ws.send_bytes(self._response(
                     msg, "401 Unauthorized",
-                    f'WWW-Authenticate: Digest realm="{REALM}", nonce="{self._nonce}", '
-                    f'algorithm=MD5, qop="auth"\r\n'))
+                    f'WWW-Authenticate: Digest nonce="{self._nonce}", algorithm=MD5, '
+                    f'realm="{REALM}"\r\n'))
                 return
             self.contact = msg.values("contact")[0]
-            await ws.send_bytes(self._response(msg, "200 OK", f"Contact: {self.contact};expires=600\r\n"))
+            await ws.send_bytes(self._response(
+                msg, "200 OK",
+                f"Contact: {self.contact};expires=600\r\nRequire: outbound\r\n"
+                f"Service-Route: <{SERVICE_ROUTE}>\r\n"))
             self.registered.set()
             return
         status = self.answers.get(method, "200 OK")

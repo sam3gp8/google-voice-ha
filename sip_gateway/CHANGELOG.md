@@ -3,7 +3,7 @@
 ## [0.2.0]
 
 ### Added
-- `google_voice_mode: web` connects to Google Voice the way its web app does, through a relay to Google's SIP WebSocket, with WebRTC audio. It uses the sign-in for calls that the Google Voice integration 0.5.0 keeps up to date, and reloads when it changes. Not yet tried against Google.
+- `google_voice_mode: web` connects to Google Voice the way its web app does, through a relay to Google's SIP WebSocket, with WebRTC audio. It uses the sign-in for calls that the Google Voice integration 0.5.0 keeps up to date, and reloads when it changes. It signs in the way the web app does, including its Contact parameters, User-Agent, the Service-Route for new calls and keep-alives. Not yet tried against Google.
 
 ## [0.1.0]
 

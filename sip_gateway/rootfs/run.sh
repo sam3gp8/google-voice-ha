@@ -22,7 +22,8 @@ chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk /var/spool/asterisk \
 
 if [ "$(jq -r '.google_voice_mode // "off"' "$OPTIONS")" = "web" ]; then
     RELAY_PORT="$(jq -r '.relay_port // 5090' "$OPTIONS")"
-    python3 /usr/local/bin/gv_ws_relay.py --listen "127.0.0.1:${RELAY_PORT}" &
+    python3 /usr/local/bin/gv_ws_relay.py --listen "127.0.0.1:${RELAY_PORT}" \
+        --sign-in "$SIGN_IN" &
 fi
 
 asterisk -f -U asterisk -G asterisk -vv &

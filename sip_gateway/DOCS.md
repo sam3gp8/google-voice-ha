@@ -57,12 +57,16 @@ It needs:
   It fetches Google's sign-in for calls, which lasts 48 hours, renews it a day
   before it runs out, and saves it where this add-on reads it. The add-on
   picks up a new sign-in within a minute.
-- A browser set up for calls on the account. Open voice.google.com once and
-  allow the microphone. **Google Voice: Check calling** lists it.
+- Calling from the web turned on for the account. **Google Voice: Check
+  calling** should list a Web device with inbound and outbound calls enabled.
+  If it doesn't, open voice.google.com once and allow the microphone.
 
 Asterisk cannot open a WebSocket itself, so a small relay inside the add-on
 carries its SIP to Google. It listens on `relay_port` (5090) on this machine
-only.
+only. It signs in the way the web app does: the same SIP domain, digest
+sign-in, Contact parameters, User-Agent and client header, the Service-Route
+Google gives for new calls, and keep-alives every two minutes. Google sees the
+gateway as one more browser with its own device id.
 
 Until the integration has saved a sign-in, the log says it is waiting and only
 calls between extensions work.

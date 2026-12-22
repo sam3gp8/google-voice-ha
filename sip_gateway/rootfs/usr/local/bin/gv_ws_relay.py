@@ -15,6 +15,10 @@ calls' audio setup, pass through untouched:
   ".invalid" host with transport WS, as browsers do, and put back on the way in.
 - The relay's own Route entry, which Asterisk adds because the relay is its
   outbound proxy, is removed.
+- REGISTER gets the Contact parameters, User-Agent and X-Google-Client-Info
+  that Google's web app sends, and the Service-Route from Google's answer is
+  added to every later request that starts a call (RFC 3608).
+- A double CRLF keep-alive goes to Google every two minutes (RFC 5626).
 - Google's Contact and Record-Route addresses are replaced by addresses of this
   relay that carry a token, and put back when Asterisk sends to them. That keeps
   every later request of a call going through the relay.
@@ -25,10 +29,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import re
 import secrets
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import aiohttp
 
@@ -36,6 +42,9 @@ GOOGLE_URL = "wss://web.voice.telephony.goog/websocket"
 GOOGLE_ORIGIN = "https://voice.google.com"
 # Google's web app names itself in every request with this header, a protobuf
 # of its version, its SIP stack and its browser (captured Dec 2026).
+WEB_USER_AGENT = "GoogleVoice voice.web-frontend_20261210.00_p3/Birdsong v2.2.74"
+# Google asks for CRLF keep-alives every 240 s (Via keep=240); send them sooner.
+KEEPALIVE_SECONDS = 120
 CLIENT_INFO = "Ci1Hb29nbGVWb2ljZSB2b2ljZS53ZWItZnJvbnRlbmRfMjAyNjEyMTAuMDBfcDMSEEJpcmRzb25nIHYyLjIuNzQYBSoQQ2hyb21lIDE1OS4wLjAuMA=="
 FAKE_HOST_SUFFIX = ".invalid"
 MAX_MESSAGE = 65535
@@ -166,6 +175,9 @@ class Rewriter:
     relay_port: int
     fake_host: str = field(default_factory=lambda: secrets.token_hex(6) + FAKE_HOST_SUFFIX)
     asterisk_addr: str | None = None   # host:port Asterisk put in its Contact
+    # The web app's Contact parameters for REGISTER (device-id, +sip.instance).
+    register_params: dict[str, str] = field(default_factory=dict)
+    service_route: list[str] = field(default_factory=list)
     _vias: dict[str, str] = field(default_factory=dict)
     _tokens: dict[str, str] = field(default_factory=dict)
 
@@ -189,6 +201,10 @@ class Rewriter:
                 value = ", ".join(kept)
             elif kind == "contact":
                 value = ", ".join(self._hide_contact(v) for v in split_list(value))
+                if msg.start.startswith("REGISTER "):
+                    value = ", ".join(self._register_params(v) for v in split_list(value))
+            elif kind == "user-agent":
+                value = WEB_USER_AGENT
             headers.append((name, value))
         start = msg.start
         if msg.is_request:
@@ -196,7 +212,20 @@ class Rewriter:
             start = f"{method} {self._restore_uri(uri)} {version}"
             if not msg.values("x-google-client-info"):
                 headers.append(("X-Google-Client-Info", CLIENT_INFO))
+            if (self.service_route and method not in ("REGISTER", "ACK", "CANCEL")
+                    and "tag=" not in "".join(msg.values("to"))
+                    and not any(_canonical(n) == "route" for n, _ in headers)):
+                # RFC 3608: requests outside a call go through the Service-Route
+                # that Google gave at sign-in.
+                index = next(i for i, (n, _) in enumerate(headers) if _canonical(n) == "via")
+                headers.insert(index + 1, ("Route", ", ".join(self.service_route)))
         return Message(start, headers, msg.body)
+
+    def _register_params(self, entry: str) -> str:
+        for name, value in self.register_params.items():
+            if not re.search(rf";{re.escape(name)}=", entry, re.IGNORECASE):
+                entry += f";{name}={value}"
+        return entry
 
     def _hide_via(self, via: str) -> str:
         match = re.match(r"SIP/2\.0/(\w+)\s+([^;]+)(.*)$", via, re.IGNORECASE)
@@ -207,8 +236,8 @@ class Rewriter:
             self._vias[branch] = via
             if len(self._vias) > 512:
                 self._vias.pop(next(iter(self._vias)))
-        params = re.sub(r";(?:rport|received)(?:=[^;]*)?", "", match.group(3))
-        return f"SIP/2.0/WSS {self.fake_host};rport{params}"
+        params = re.sub(r";(?:rport|received|keep|alias)(?:=[^;]*)?", "", match.group(3))
+        return f"SIP/2.0/WSS {self.fake_host};rport;keep{params}"
 
     def _is_relay_route(self, entry: str) -> bool:
         _, uri, _ = _uri_of(entry)
@@ -254,6 +283,10 @@ class Rewriter:
                 values[0] = self._show_via(values[0])
                 value = ", ".join(values)
                 top_via_done = True
+            elif kind == "service-route":
+                if not msg.is_request and msg.values("cseq")[0].endswith("REGISTER"):
+                    self.service_route = split_list(value)
+                continue  # Asterisk would try to reach it directly; the relay adds it
             elif kind == "record-route":
                 value = ", ".join(self._tokenize(v, lr=True) for v in split_list(value))
             elif kind == "contact":
@@ -297,8 +330,10 @@ class Rewriter:
 
 
 class Relay:
-    def __init__(self, url: str, host: str, port: int, origin: str = GOOGLE_ORIGIN) -> None:
+    def __init__(self, url: str, host: str, port: int, origin: str = GOOGLE_ORIGIN,
+                 sign_in: Path | None = None) -> None:
         self.url, self.host, self.port, self.origin = url, host, port, origin
+        self.sign_in = sign_in
         self._session: aiohttp.ClientSession | None = None
         self._server: asyncio.base_events.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
@@ -320,13 +355,27 @@ class Relay:
             await self._session.close()
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        rewriter = Rewriter(self.host, self.port)
+        rewriter = Rewriter(self.host, self.port, register_params=self._register_params())
         self._writers.add(writer)
         try:
             await self._bridge(reader, writer, rewriter)
         finally:
             self._writers.discard(writer)
             writer.close()
+
+    def _register_params(self) -> dict[str, str]:
+        """The web app's Contact parameters, from the integration's sign-in file."""
+        params = {"reg-id": "1",
+                  "+g.3gpp.icsi-ref": '"urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel"'}
+        try:
+            data = json.loads(self.sign_in.read_text()).get("data", {}) if self.sign_in else {}
+        except (OSError, ValueError, AttributeError):
+            data = {}
+        if re.fullmatch(r"[0-9A-Fa-f-]{36}", str(data.get("instance_id", ""))):
+            params["+sip.instance"] = f'"<urn:uuid:{data["instance_id"]}>"'
+        if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", str(data.get("device_id", ""))):
+            params["device-id"] = f'"{data["device_id"]}"'
+        return params
 
     async def _bridge(self, reader, writer, rewriter: Rewriter) -> None:
         try:
@@ -339,13 +388,23 @@ class Relay:
         if ws.protocol != "sip":
             _LOG.warning("Google Voice did not agree to SIP on the WebSocket")
         _LOG.info("Connected an Asterisk connection to Google Voice")
-        to_google = asyncio.create_task(self._to_google(reader, ws, rewriter))
-        to_asterisk = asyncio.create_task(self._to_asterisk(ws, writer, rewriter))
-        await asyncio.wait({to_google, to_asterisk}, return_when=asyncio.FIRST_COMPLETED)
-        for task in (to_google, to_asterisk):
+        tasks = {
+            asyncio.create_task(self._to_google(reader, ws, rewriter)),
+            asyncio.create_task(self._to_asterisk(ws, writer, rewriter)),
+            asyncio.create_task(self._keepalive(ws)),
+        }
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in tasks:
             task.cancel()
         await ws.close()
         _LOG.info("Closed a connection to Google Voice")
+
+    @staticmethod
+    async def _keepalive(ws) -> None:
+        # RFC 5626 keep-alive: a double CRLF, which Google answers with a CRLF.
+        while True:
+            await asyncio.sleep(KEEPALIVE_SECONDS)
+            await ws.send_bytes(b"\r\n\r\n")
 
     async def _to_google(self, reader, ws, rewriter: Rewriter) -> None:
         buffer = bytearray()
@@ -379,7 +438,8 @@ class Relay:
 
 async def _main(args) -> None:
     host, _, port = args.listen.rpartition(":")
-    relay = Relay(args.url, host or "127.0.0.1", int(port))
+    relay = Relay(args.url, host or "127.0.0.1", int(port),
+                  sign_in=Path(args.sign_in) if args.sign_in else None)
     await relay.start()
     try:
         await asyncio.Event().wait()
@@ -391,6 +451,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--listen", default="127.0.0.1:5090")
     parser.add_argument("--url", default=GOOGLE_URL)
+    parser.add_argument("--sign-in", help="the integration's sign-in file, for device-id")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,

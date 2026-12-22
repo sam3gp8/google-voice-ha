@@ -1,16 +1,20 @@
 """Keep Google's sign-in for calls where the SIP gateway add-on can read it.
 
 Google's web app gets a SIP user name and password from sipregisterinfo/get,
-asking as a browser that is already set up for calls on the account. They last
-48 hours. This module fetches them the same way and saves them in Home
-Assistant's private storage (.storage/google_voice.sip_sign_in), which the
-add-on reads. It renews them a day before they run out. It only reads from
-Google and places no call.
+sending client type 3 (web) and its own 12-character device id, which it also
+puts in its REGISTER's Contact as device-id. They last 48 hours. This module
+asks the same way, with a device id of its own that it keeps, and saves the
+result in Home Assistant's private storage (.storage/google_voice.sip_sign_in),
+which the SIP gateway add-on reads. It renews them a day before they run out.
+It places no call.
 """
 from __future__ import annotations
 
 import logging
+import secrets
+import string
 import time
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import timedelta
 
@@ -20,7 +24,7 @@ from homeassistant.helpers.storage import Store
 
 from . import protolite as pb
 from .api import GoogleVoiceClient, GoogleVoiceError
-from .calling import _GV_WEB, parse_calling
+from .calling import _GV_WEB
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,14 +42,21 @@ class SipSignIn:
     password: str
     domain: str
     expires: int  # Unix time
+    device_id: str = ""
+    instance_id: str = ""
+
+
+def new_device_id() -> str:
+    """A device id shaped like the web app's: 12 letters and digits."""
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(12))
 
 
 def parse_sign_in(raw: bytes) -> SipSignIn:
     """Read a sipregisterinfo/get reply.
 
-    Field 1 is when it runs out (seconds, nanoseconds); field 4 holds two
-    strings. Which of them is the user name is not confirmed yet: this takes
-    the first as the user name and the second as the password.
+    Field 1 is when it runs out (seconds, nanoseconds); field 4 holds the user
+    name and then the password, as the web app's reply shows.
     """
     expires, secrets = 0, []
     for number, wire, value in pb.iter_fields(raw):
@@ -61,13 +72,12 @@ def parse_sign_in(raw: bytes) -> SipSignIn:
                      expires=int(expires))
 
 
-async def fetch_sign_in(client: GoogleVoiceClient) -> SipSignIn | None:
-    """Ask Google for a sign-in for calls, or None if no browser is set up."""
-    _, web_ids = parse_calling(await client.call_raw("account_get", pb.enc_varint(2, 1)))
-    if not web_ids:
-        return None
-    body = pb.enc_varint(1, _GV_WEB) + pb.enc_str(2, web_ids[0])
-    return parse_sign_in(await client.call_raw("sip_register_info", body))
+async def fetch_sign_in(client: GoogleVoiceClient, device_id: str) -> SipSignIn:
+    """Ask Google for a sign-in for calls, as the web app does."""
+    body = pb.enc_varint(1, _GV_WEB) + pb.enc_str(2, device_id)
+    sign_in = parse_sign_in(await client.call_raw("sip_register_info", body))
+    sign_in.device_id = device_id
+    return sign_in
 
 
 class SignInKeeper:
@@ -78,7 +88,6 @@ class SignInKeeper:
         self._client = client
         self._store: Store[dict] = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
         self._unsub = None
-        self._warned = False
 
     async def async_start(self) -> None:
         self._unsub = async_track_time_interval(self._hass, self._tick, CHECK_EVERY)
@@ -95,21 +104,19 @@ class SignInKeeper:
         self._hass.async_create_task(self.async_refresh())
 
     async def async_refresh(self, *, force: bool = False) -> SipSignIn | None:
-        saved = await self._store.async_load()
-        if saved and not force and saved.get("expires", 0) - time.time() > RENEW_BEFORE:
+        saved = await self._store.async_load() or {}
+        if (saved.get("username") and not force
+                and saved.get("expires", 0) - time.time() > RENEW_BEFORE):
             return SipSignIn(**saved)
+        # The same device id and instance every time, as a browser keeps them.
+        device_id = saved.get("device_id") or new_device_id()
+        instance_id = saved.get("instance_id") or str(uuid.uuid4()).upper()
         try:
-            sign_in = await fetch_sign_in(self._client)
-        except (GoogleVoiceError, ValueError, IndexError) as err:
+            sign_in = await fetch_sign_in(self._client, device_id)
+        except (GoogleVoiceError, ValueError, IndexError, UnicodeDecodeError) as err:
             _LOGGER.warning("Could not get Google Voice's sign-in for calls: %s", err)
             return None
-        if sign_in is None:
-            if not self._warned:
-                _LOGGER.info(
-                    "No browser is set up for Google Voice calls, so there is no sign-in "
-                    "for the SIP gateway. Open voice.google.com once and allow the microphone.")
-                self._warned = True
-            return None
+        sign_in.instance_id = instance_id
         await self._store.async_save(asdict(sign_in))
         _LOGGER.info("Saved Google Voice's sign-in for calls for the SIP gateway")
         return sign_in

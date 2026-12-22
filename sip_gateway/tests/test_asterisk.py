@@ -163,17 +163,22 @@ def test_gvsip_trunk_loads_with_google_oauth(gateway):
 import asyncio
 import re
 
-from fake_google import FakeGoogle
+import json
+
+from fake_google import SERVICE_ROUTE, FakeGoogle
 from gv_ws_relay import Relay
 
 RELAY_PORT = 25090
-SIGN_IN = rc.WebSignIn(username="gv-user", password="gv-pass", domain=rc.WEB_SIP_DOMAIN,
+SIGN_IN = rc.WebSignIn(username="AXWRtest-user_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG=", password="cGFzc3dvcmQrLzEyMzQ1Ng==", domain=rc.WEB_SIP_DOMAIN,
                        expires=2_000_000_000)
 
 
 @pytest.fixture
-def google():
+def google(tmp_path):
     """A fake Google Voice and the relay, on an event loop in a thread."""
+    sign_in_file = tmp_path / "sign_in.json"
+    sign_in_file.write_text(json.dumps({"data": {
+        "device_id": "HaGateway012", "instance_id": "3BF6BA1D-F42D-D5E9-291F-4DE970135203"}}))
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
@@ -183,7 +188,7 @@ def google():
 
     fake = FakeGoogle(SIGN_IN.username, SIGN_IN.password)
     run(fake.start())
-    bridge = Relay(fake.url, "127.0.0.1", RELAY_PORT)
+    bridge = Relay(fake.url, "127.0.0.1", RELAY_PORT, sign_in=sign_in_file)
     run(bridge.start())
     fake.run = run
     yield fake
@@ -205,7 +210,10 @@ def test_web_trunk_registers_and_places_calls(gateway, google):
     register = [m for m in google.received if m.start.startswith("REGISTER")][-1]
     assert register.start == f"REGISTER sip:{rc.WEB_SIP_DOMAIN} SIP/2.0"
     assert register.values("via")[0].startswith("SIP/2.0/WSS ")
-    assert ".invalid;transport=wss" in register.values("contact")[0]
+    contact = register.values("contact")[0]
+    assert ".invalid;transport=wss" in contact
+    assert 'device-id="HaGateway012"' in contact and "reg-id=1" in contact
+    assert register.values("user-agent")[0].startswith("GoogleVoice voice.web-frontend")
     assert register.values("route") == []
     assert "Registered" in cli("pjsip show registrations")
 
@@ -216,6 +224,7 @@ def test_web_trunk_registers_and_places_calls(gateway, google):
         final = caller.call("5552345678")
         sent = google.run(_wait(_future(invite)))
         assert sent.start == f"INVITE sip:+15552345678@{rc.WEB_SIP_DOMAIN} SIP/2.0"
+        assert sent.values("route") == [f"<{SERVICE_ROUTE}>"]
         assert "UDP/TLS/RTP/SAVPF" in sent.body.decode()  # WebRTC audio
         assert final.startswith("SIP/2.0 486")
     finally:
