@@ -107,19 +107,6 @@ async def test_browser_sign_in(hass, aioclient_mock, exchange, mint, browser):
     assert (await client.post(path, data={"oauth_token": "x"})).status == 404
 
 
-async def test_browser_retry(hass, aioclient_mock, exchange, mint, browser):
-    aioclient_mock.post(LIST, status=503)
-    flow_id, path, client = await browser()
-    await client.post(path, data={"oauth_token": "oauth2_4/one-time"})
-    result = await hass.config_entries.flow.async_configure(flow_id)
-    assert (result["step_id"], result["errors"]) == ("browser", {"base": "cannot_connect"})
-    aioclient_mock.clear_requests()
-    aioclient_mock.post(LIST, content=INBOX)
-    result = await hass.config_entries.flow.async_configure(flow_id, {"email": EMAIL})
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    exchange.assert_called_once()
-
-
 async def test_browser_refused_goes_back_to_google(hass, exchange, browser):
     exchange.return_value = {"Error": "BadAuthentication"}
     flow_id, path, client = await browser()
@@ -163,15 +150,20 @@ async def test_google_unreachable(hass, exchange):
     assert result["errors"] == {"base": "cannot_connect"}
 
 
-async def test_retry_reuses_exchanged_token(hass, aioclient_mock, exchange, mint):
-    aioclient_mock.post(LIST, status=503)
+async def test_unreadable_inbox_saves_account(hass, aioclient_mock, exchange, mint):
+    aioclient_mock.post(LIST, status=403, text="application &lt;empty&gt; blocked")
     flow_id = await open_step(hass, "sign_in")
     result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
-    assert result["errors"] == {"base": "cannot_connect"}
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert "HTTP 403: application <empty> blocked" in entry.reason
+
     aioclient_mock.clear_requests()
     aioclient_mock.post(LIST, content=INBOX)
-    result = await hass.config_entries.flow.async_configure(flow_id, SIGN_IN)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.LOADED
     exchange.assert_called_once()
 
 
@@ -198,6 +190,13 @@ async def test_bearer(hass, aioclient_mock):
     flow_id = await open_step(hass, "bearer")
     result = await hass.config_entries.flow.async_configure(flow_id, {"auth_token": "b"})
     assert result["data"] == {"auth_token": "b"}
+
+
+async def test_requests_name_the_android_app(hass, aioclient_mock, mint):
+    await loaded_entry(hass, aioclient_mock)
+    headers = aioclient_mock.mock_calls[0][3]
+    assert headers["X-Android-Package"] == "com.google.android.apps.googlevoice"
+    assert headers["X-Android-Cert"] == "24BB24C05E47E0AEFA68A58A766179D9B613A600"
 
 
 async def test_sensors(hass, aioclient_mock, mint):
