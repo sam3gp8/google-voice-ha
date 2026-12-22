@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.4.1]
+
+The Google Voice icon and a Buy Me a Coffee link.
 
 ### Added
 - Home Assistant 2026.3 and later shows the Google Voice icon for the integration.
