@@ -202,7 +202,8 @@ async def _wait(awaitable, timeout=15):
     return await asyncio.wait_for(awaitable, timeout)
 
 
-def test_web_trunk_registers_and_places_calls(gateway, google):
+def test_web_trunk_registers_and_places_calls(gateway, google, caplog):
+    caplog.set_level("INFO", logger="gv_ws_relay")
     opts = rc.parse_options(options(google_voice_mode="web", relay_port=RELAY_PORT))
     cli = gateway_with(gateway, opts)
     google.run(_wait(google.registered.wait()), timeout=20)
@@ -227,6 +228,10 @@ def test_web_trunk_registers_and_places_calls(gateway, google):
         assert sent.values("route") == [f"<{SERVICE_ROUTE}>"]
         assert "UDP/TLS/RTP/SAVPF" in sent.body.decode()  # WebRTC audio
         assert final.startswith("SIP/2.0 486")
+        logged = [r.getMessage() for r in caplog.records]
+        assert "Google Voice accepted the sign-in. Calls can come in and go out." in logged
+        assert "Outgoing call to …5678" in logged
+        assert "Google Voice answered the call: 486 Busy Here" in logged
     finally:
         caller.close()
 

@@ -329,6 +329,34 @@ class Rewriter:
         return f"<{new}>{after}"
 
 
+def _last4(uri: str) -> str:
+    digits = re.sub(r"\D", "", uri.split("@")[0])
+    return f"…{digits[-4:]}" if len(digits) >= 4 else "a private number"
+
+
+def describe(msg: Message, direction: str) -> str | None:
+    """A log line for the messages worth seeing in the add-on log, or None."""
+    cseq = (msg.values("cseq") or [""])[0].split()
+    method = cseq[1] if len(cseq) == 2 else ""
+    if direction == "in" and not msg.is_request and method == "REGISTER":
+        status = msg.start.split(" ", 2)[1]
+        if status == "401":
+            return None  # the normal password challenge
+        if status.startswith("2"):
+            return "Google Voice accepted the sign-in. Calls can come in and go out."
+        return f"Google Voice refused the sign-in: {msg.start[8:]}"
+    if msg.is_request and msg.start.startswith("INVITE ") \
+            and "tag=" not in "".join(msg.values("to")):
+        if direction == "in":
+            return f"Incoming call from {_last4((msg.values('from') or [''])[0].split(':', 1)[-1])}"
+        return f"Outgoing call to {_last4(msg.start.split()[1].split(':', 1)[-1])}"
+    if direction == "in" and not msg.is_request and method == "INVITE":
+        status = msg.start.split(" ", 2)[1]
+        if status not in ("100", "401", "407") and not status.startswith("18"):
+            return f"Google Voice answered the call: {msg.start[8:]}"
+    return None
+
+
 class Relay:
     def __init__(self, url: str, host: str, port: int, origin: str = GOOGLE_ORIGIN,
                  sign_in: Path | None = None) -> None:
@@ -413,6 +441,8 @@ class Relay:
             for raw in split_stream(buffer):
                 msg = rewriter.outgoing(parse(raw))
                 _LOG.debug("to Google: %s", msg.start)
+                if line := describe(msg, "out"):
+                    _LOG.info(line)
                 # Google's web app sends SIP in binary frames, so the relay does too.
                 await ws.send_bytes(msg.encode())
 
@@ -432,6 +462,8 @@ class Relay:
                 _LOG.warning("Dropped a message from Google Voice: %s", err)
                 continue
             _LOG.debug("to Asterisk: %s", msg.start)
+            if line := describe(msg, "in"):
+                _LOG.info(line)
             writer.write(msg.encode())
             await writer.drain()
 
