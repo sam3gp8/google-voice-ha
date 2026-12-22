@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0]
+
+Groundwork for calls. Calls do not work yet.
 
 ### Added
 - `google_voice.probe_calling`, a read-only action that shows how Google offers calling to the account, with secrets hidden. It places no call.
