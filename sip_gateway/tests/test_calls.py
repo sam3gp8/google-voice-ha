@@ -111,6 +111,10 @@ def test_answered_call_plays_the_message_and_hangs_up(gateway, google, api):  # 
     invites = [m for m in google.received if m.start.startswith("INVITE")]
     assert invites[0].start == f"INVITE sip:{NUMBER}@{rc.WEB_SIP_DOMAIN} SIP/2.0"
     assert any(m.start.startswith("BYE") for m in google.received)
+    # Google hides the account's number from the other side if this says Anonymous.
+    for invite in invites:
+        assert invite.values("from")[0].startswith(f"<sip:{SIGN_IN.username}@")
+        assert not invite.values("privacy")
     assert list(made.audio.iterdir()) == []
 
 

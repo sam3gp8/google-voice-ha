@@ -99,7 +99,7 @@ class Call:
         now = time.monotonic()
         if self.answered_at:
             status = "completed" if self.played else "hung_up"
-            reason = ("The whole message was played" if self.played
+            reason = ("The whole message was played, to a person or to voicemail" if self.played
                       else "The call ended before the message was finished")
         elif self.cause in _BUSY:
             status, reason = "busy", "The line is busy"
@@ -236,6 +236,10 @@ class CallApi:
                 "ActionID": call.call_id,
                 "ChannelId": call.call_id,
                 "Channel": f"PJSIP/{number}@google-voice",
+                # Google shows the account's own number, whatever is set here. But
+                # with nothing set, Asterisk names the caller "Anonymous", and
+                # Google then hides the number.
+                "CallerID": "<0>",
                 "Context": "announce", "Exten": "s", "Priority": "1",
                 "Timeout": str(RING_SECONDS * 1000),
                 "Codecs": "opus",
