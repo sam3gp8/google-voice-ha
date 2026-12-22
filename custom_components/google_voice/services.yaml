@@ -1,0 +1,19 @@
+send_sms:
+  name: Send SMS
+  description: Send an SMS through Google Voice.
+  fields:
+    message:
+      description: Message body.
+      required: true
+      example: "On my way"
+      selector:
+        text:
+    recipient:
+      description: E.164 number to start a new conversation.
+      example: "+15551234567"
+      selector:
+        text:
+    thread_id:
+      description: Existing thread id to reply to (from the latest sensor attributes).
+      selector:
+        text:

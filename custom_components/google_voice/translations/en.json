@@ -1,0 +1,25 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Google Voice sign-in",
+        "description": "{detail}\n\n1. Open {signin_url} in a browser and sign in with the Google account that has Voice.\n2. After sign-in the page will look blank/stuck — that's expected. Open your browser cookies for accounts.google.com and copy the value of the **oauth_token** cookie (starts with `oauth2_4/`).\n3. Paste your email and that token below. The integration exchanges it for a long-lived credential and refreshes access automatically — you only do this once.\n\n(Advanced/testing: leave email + token blank and paste a ready bearer token instead.)",
+        "data": {
+          "email": "Google account email",
+          "oauth_token": "One-time sign-in token (oauth2_4/...)",
+          "auth_token": "Bearer token (testing only, expires ~1h)",
+          "master_token": "Master token (aas_et..., reusable — from mint_bearer.py)",
+          "android_id": "Android ID (the one printed with the master token)"
+        }
+      }
+    },
+    "error": {
+      "need_signin": "Enter your email and the one-time sign-in token (or a bearer token for testing).",
+      "auth": "Sign-in exchange failed. The token may be expired (they're single-use — grab a fresh one) or the account hit a security challenge. See the README.",
+      "cannot_connect": "Authenticated, but the Google Voice API could not be reached."
+    },
+    "abort": {
+      "already_configured": "This Google account is already set up."
+    }
+  }
+}

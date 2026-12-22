@@ -1,0 +1,13 @@
+{
+  "domain": "google_voice",
+  "name": "Google Voice (reverse-engineered)",
+  "version": "0.1.0",
+  "config_flow": true,
+  "documentation": "https://github.com/sam3gp8/google-voice-ha",
+  "issue_tracker": "https://github.com/sam3gp8/google-voice-ha/issues",
+  "codeowners": ["@sam3gp8"],
+  "iot_class": "cloud_polling",
+  "integration_type": "hub",
+  "requirements": ["gpsoauth>=1.0.2"],
+  "dependencies": []
+}
