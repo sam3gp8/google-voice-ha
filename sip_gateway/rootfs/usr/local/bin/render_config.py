@@ -47,6 +47,7 @@ class Extension:
     number: str
     name: str
     password: str
+    codecs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,25 @@ def _phone(value) -> str:
     return digits
 
 
+# Codecs Asterisk can convert between, so phones that speak different ones can
+# be on the same call. Google Voice's calls carry Opus.
+CODECS = ("opus", "g722", "ulaw", "alaw", "gsm")
+DEFAULT_CODECS = ("opus", "g722", "ulaw", "alaw")
+GOOGLE_CODECS = ("opus", "g722", "ulaw", "alaw")
+
+
+def _codecs(value, what: str) -> tuple[str, ...]:
+    if value in (None, "", []):
+        return ()
+    items = value if isinstance(value, list) else str(value).split(",")
+    codecs = tuple(dict.fromkeys(str(c).strip().lower() for c in items if str(c).strip()))
+    unknown = [c for c in codecs if c not in CODECS]
+    if unknown:
+        raise OptionError(f"{what} has codecs the gateway can't convert: {', '.join(unknown)}. "
+                          f"Use any of {', '.join(CODECS)}")
+    return codecs
+
+
 def _token(value, what: str) -> str:
     value = _text(value, what)
     if not _TOKEN.fullmatch(value):
@@ -136,6 +156,7 @@ def parse_options(raw: dict) -> Options:
     if rtp_start <= sip_port <= rtp_end:
         raise OptionError("sip_port cannot be inside the RTP range")
 
+    default_codecs = _codecs(raw.get("codecs"), "codecs") or DEFAULT_CODECS
     extensions: list[Extension] = []
     for index, item in enumerate(raw.get("extensions") or [], start=1):
         number = _number(item.get("number"), f"extension {index} number")
@@ -144,7 +165,8 @@ def parse_options(raw: dict) -> Options:
             raise OptionError(
                 f"extension {number} needs a password of at least {MIN_PASSWORD} characters")
         name = _text(item.get("name") or number, f"extension {number} name")
-        extensions.append(Extension(number, name, password))
+        codecs = _codecs(item.get("codecs"), f"extension {number} codecs") or default_codecs
+        extensions.append(Extension(number, name, password, codecs))
     numbers = [ext.number for ext in extensions]
 
     ha_extension = raw.get("home_assistant_extension") or None
@@ -224,7 +246,12 @@ def _pjsip(opts: Options, sign_in: WebSignIn | None) -> str:
             "type=endpoint",
             "context=from-local",
             "disallow=all",
-            "allow=ulaw,alaw,g722,opus",
+            # Several codecs at once, in this order. A call is offered in the
+            # codecs both sides share, so Opus passes straight through to an
+            # Opus phone; with none shared, in all of these, and Asterisk converts.
+            f"allow={','.join(ext.codecs)}",
+            "codec_prefs_outgoing_offer=prefer: configured, operation: intersect, keep: all,"
+            " transcode: allow",
             f"auth={ext.number}",
             f"aors={ext.number}",
             f'callerid="{ext.name}" <{ext.number}>',
@@ -254,7 +281,7 @@ def _pjsip(opts: Options, sign_in: WebSignIn | None) -> str:
             "type=endpoint",
             "context=from-home-assistant",
             "disallow=all",
-            "allow=ulaw",
+            "allow=opus,ulaw",
             "aors=home-assistant",
             'callerid="Home Assistant" <%s>' % opts.ha_extension,
             "direct_media=no",
@@ -321,10 +348,11 @@ def _gvsip(opts: Options) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tls",
         "disallow=all",
-        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
-        # which needs a codec module the Asterisk build may not have.
-        "allow=ulaw,opus",
-        "codec_prefs_incoming_offer=prefer: configured",
+        # Google's calls in carry Opus only. A call out offers the phone's own
+        # codec first, so an Opus phone needs no conversion, then the rest.
+        f"allow={','.join(GOOGLE_CODECS)}",
+        "codec_prefs_outgoing_offer=prefer: pending, operation: union, keep: all,"
+        " transcode: allow",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -381,10 +409,11 @@ def _web(opts: Options, sign_in: WebSignIn) -> list[str]:
         "context=from-google-voice",
         "transport=transport-tcp",
         "disallow=all",
-        # Every phone and Home Assistant can take ulaw, so prefer it over Opus,
-        # which needs a codec module the Asterisk build may not have.
-        "allow=ulaw,opus",
-        "codec_prefs_incoming_offer=prefer: configured",
+        # Google's calls in carry Opus only. A call out offers the phone's own
+        # codec first, so an Opus phone needs no conversion, then the rest.
+        f"allow={','.join(GOOGLE_CODECS)}",
+        "codec_prefs_outgoing_offer=prefer: pending, operation: union, keep: all,"
+        " transcode: allow",
         "outbound_auth=google-voice",
         f"outbound_proxy={proxy}",
         "aors=google-voice",
@@ -511,6 +540,11 @@ load => codec_alaw.so
 load => codec_a_mu.so
 load => codec_g722.so
 load => codec_resample.so
+load => codec_gsm.so
+; Google Voice's calls carry Opus only, and phones mostly speak ulaw or G.722,
+; so Asterisk has to convert between them.
+load => res_format_attr_opus.so
+load => codec_opus_open_source.so
 load => format_pcm.so
 ; Dialplan
 load => pbx_config.so

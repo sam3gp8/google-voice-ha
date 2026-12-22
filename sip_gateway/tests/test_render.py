@@ -139,3 +139,18 @@ def test_asterisk_loads_only_what_it_needs_and_stays_quiet():
     assert "verbose=0" in out["asterisk.conf"]
     for name in ("udptl.conf", "acl.conf", "manager.conf", "cdr.conf", "indications.conf"):
         assert name in out
+
+
+def test_codecs_default_and_per_extension():
+    opts = rc.parse_options({**BASE, "codecs": "g722, ulaw", "extensions": [
+        {"number": "101", "password": "secret-101"},
+        {"number": "102", "password": "secret-102", "codecs": ["opus", "ulaw", "opus"]}]})
+    assert [e.codecs for e in opts.extensions] == [("g722", "ulaw"), ("opus", "ulaw")]
+    pjsip = rc.render(opts)["pjsip.conf"]
+    assert "allow=g722,ulaw" in pjsip and "allow=opus,ulaw" in pjsip
+    assert rc.parse_options(BASE).extensions[0].codecs == rc.DEFAULT_CODECS
+
+
+def test_unknown_codec_is_refused():
+    with pytest.raises(rc.OptionError, match="g729"):
+        rc.parse_options({**BASE, "codecs": "opus,g729"})

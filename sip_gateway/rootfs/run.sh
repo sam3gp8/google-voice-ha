@@ -17,8 +17,10 @@ if ! render; then
     exit 1
 fi
 
+mkdir -p /var/run/asterisk /var/lib/asterisk /var/spool/asterisk /var/log/asterisk \
+    /var/cache/asterisk
 chown -R asterisk:asterisk /etc/asterisk /var/lib/asterisk /var/spool/asterisk \
-    /var/log/asterisk /var/run/asterisk 2>/dev/null || true
+    /var/log/asterisk /var/run/asterisk /var/cache/asterisk 2>/dev/null || true
 
 if [ "$(jq -r '.google_voice_mode // "off"' "$OPTIONS")" = "web" ]; then
     RELAY_PORT="$(jq -r '.relay_port // 5090' "$OPTIONS")"

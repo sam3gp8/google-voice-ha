@@ -160,8 +160,11 @@ class UA:
                 return headers
         raise TimeoutError("no call arrived")
 
-    def answer_call(self, timeout: float = 10.0) -> dict[str, str]:
-        """Answer the next incoming call and wait for its ACK."""
+    def answer_call(self, timeout: float = 10.0, codec: str = "PCMU") -> dict[str, str]:
+        """Answer the next incoming call in codec and wait for its ACK.
+
+        The offer's codecs are kept in dialog["offered"].
+        """
         deadline = time.monotonic() + timeout
         dialog: dict[str, str] | None = None
         while time.monotonic() < deadline:
@@ -173,6 +176,16 @@ class UA:
             if first.startswith("OPTIONS"):
                 self._answer(data, "200 OK")
             elif first.startswith("INVITE") and dialog is None:
+                offer = data.decode("utf-8", "replace").partition("\r\n\r\n")[2]
+                rtpmap = dict(re.findall(r"a=rtpmap:(\d+) ([\w.-]+)/", offer))
+                payload = next((pt for pt, name in rtpmap.items()
+                                if name.lower() == codec.lower()), None)
+                if payload is None:
+                    self._answer(data, "488 Not Acceptable Here")
+                    raise AssertionError(f"{codec} not offered: {sorted(rtpmap.values())}")
+                rate = "48000/2" if codec.lower() == "opus" else "8000"
+                sdp = SDP.replace("RTP/AVP 0", f"RTP/AVP {payload}").replace(
+                    "a=rtpmap:0 PCMU/8000", f"a=rtpmap:{payload} {codec}/{rate}")
                 port = int((re.search(r"rport=(\d+)", headers["via"])
                             or re.search(r":(\d+)", headers["via"])).group(1))
                 ok = (
@@ -180,9 +193,10 @@ class UA:
                     f"To: {headers['to']};tag={self.tag}\r\nCall-ID: {headers['call-id']}\r\n"
                     f"CSeq: {headers['cseq']}\r\n"
                     f"Contact: <sip:{self.user}@127.0.0.1:{self.port}>\r\n"
-                    f"Content-Type: application/sdp\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}")
+                    f"Content-Type: application/sdp\r\nContent-Length: {len(sdp)}\r\n\r\n{sdp}")
                 self.sock.sendto(ok.encode(), ("127.0.0.1", port))
                 dialog = {
+                    "offered": ",".join(rtpmap.values()),
                     "call_id": headers["call-id"], "local": f"{headers['to']};tag={self.tag}",
                     "remote": headers["from"],
                     "target": re.search(r"<([^>]+)>", headers["contact"]).group(1),

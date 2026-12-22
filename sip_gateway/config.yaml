@@ -1,5 +1,5 @@
 name: Google Voice SIP gateway
-version: "0.2.1"
+version: "0.3.0"
 slug: gv_sip_gateway
 description: >-
   A SIP server for your phones, Home Assistant and Jarvis, with an experimental
@@ -33,10 +33,12 @@ schema:
   sip_port: port
   rtp_start: port
   rtp_end: port
+  codecs: match(^[a-z0-9]+(,[a-z0-9]+)*$)?
   extensions:
     - number: match(^[1-9][0-9]{1,5}$)
       name: str?
       password: password
+      codecs: match(^[a-z0-9]+(,[a-z0-9]+)*$)?
   ring_on_incoming:
     - match(^[1-9][0-9]{1,5}$)
   home_assistant_extension: match(^[1-9][0-9]{1,5}$)?
