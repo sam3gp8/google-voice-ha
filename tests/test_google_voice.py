@@ -76,6 +76,69 @@ async def test_sign_in(hass, aioclient_mock, exchange, mint):
     assert result["result"].state is ConfigEntryState.LOADED
 
 
+@pytest.fixture
+async def browser(hass, hass_client_no_auth):
+    """Return a function that opens the Google step, and a browser without a login."""
+    await async_setup_component(hass, "http", {})
+    hass.config.internal_url = "http://ha.example:8123"
+
+    async def start():
+        flow_id = await open_step(hass, "browser")
+        result = await hass.config_entries.flow.async_configure(flow_id, {"email": EMAIL})
+        assert result["type"] is FlowResultType.EXTERNAL_STEP
+        assert result["url"] == (
+            "https://accounts.google.com/EmbeddedSetup#google_voice_ha="
+            f"http%3A%2F%2Fha.example%3A8123%2Fapi%2Fgoogle_voice%2Fsign_in%2F{flow_id}")
+        return flow_id, f"/api/google_voice/sign_in/{flow_id}", await hass_client_no_auth()
+
+    return start
+
+
+async def test_browser_sign_in(hass, aioclient_mock, exchange, mint, browser):
+    aioclient_mock.post(LIST, content=INBOX)
+    flow_id, path, client = await browser()
+    assert (await client.post(path)).status == 400
+    response = await client.post(path, data={"oauth_token": "oauth2_4/one-time"})
+    assert response.status == 200
+    result = await hass.config_entries.flow.async_configure(flow_id)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"]["master_token"] == "aas_et/m"
+    assert exchange.call_args.args[:2] == (EMAIL, "oauth2_4/one-time")
+    assert (await client.post(path, data={"oauth_token": "x"})).status == 404
+
+
+async def test_browser_retry(hass, aioclient_mock, exchange, mint, browser):
+    aioclient_mock.post(LIST, status=503)
+    flow_id, path, client = await browser()
+    await client.post(path, data={"oauth_token": "oauth2_4/one-time"})
+    result = await hass.config_entries.flow.async_configure(flow_id)
+    assert (result["step_id"], result["errors"]) == ("browser", {"base": "cannot_connect"})
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(LIST, content=INBOX)
+    result = await hass.config_entries.flow.async_configure(flow_id, {"email": EMAIL})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    exchange.assert_called_once()
+
+
+async def test_browser_refused_goes_back_to_google(hass, exchange, browser):
+    exchange.return_value = {"Error": "BadAuthentication"}
+    flow_id, path, client = await browser()
+    await client.post(path, data={"oauth_token": "used"})
+    result = await hass.config_entries.flow.async_configure(flow_id)
+    assert result["errors"] == {"base": "exchange_refused"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {"email": EMAIL})
+    assert result["type"] is FlowResultType.EXTERNAL_STEP
+
+
+async def test_view_only_serves_waiting_dialog(hass, browser):
+    _, _, client = await browser()
+    other = await open_step(hass, "sign_in")
+    for flow_id in (other, "unknown"):
+        response = await client.post(
+            f"/api/google_voice/sign_in/{flow_id}", data={"oauth_token": "x"})
+        assert response.status == 404
+
+
 async def test_partial_email_does_not_spend_token(hass, exchange):
     flow_id = await open_step(hass, "sign_in")
     result = await hass.config_entries.flow.async_configure(
@@ -183,6 +246,8 @@ async def test_rejected_bearer_is_renewed_then_reauth(hass, aioclient_mock, mint
     aioclient_mock.clear_requests()
     aioclient_mock.post(LIST, content=INBOX)
     exchange.return_value = {"Token": "aas_et/new"}
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"next_step_id": "sign_in"})
     result = await hass.config_entries.flow.async_configure(flow["flow_id"], SIGN_IN)
     await hass.async_block_till_done()
     assert result["reason"] == "reauth_successful"

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+Signing in with a real Google account is still unconfirmed.
+
+### Added
+- A browser extension for Chrome and Edge that takes the sign-in cookie from Google and hands it to the setup dialog, so there is no need for developer tools.
+
+### Fixed
+- The sign-in choices had no text after updating from an older version.
+
 ## 0.2.0
 
 Sign-in and sending have only been tested with simulated Google replies, not yet with a real Google account.

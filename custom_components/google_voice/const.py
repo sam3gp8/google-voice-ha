@@ -43,6 +43,10 @@ RPC = {
 # One-time sign-in page that yields the `oauth_token` (oauth2_4/...) cookie the
 # integration exchanges for a master token. User visits it once in any browser.
 EMBEDDED_SETUP_URL = "https://accounts.google.com/EmbeddedSetup"
+# Tells the browser extension where to send the cookie. browser_extension/
+# background.js reads the same name.
+EXTENSION_FRAGMENT = "google_voice_ha"
+EXTENSION_HELP_URL = "https://github.com/sam3gp8/google-voice-ha#browser-extension"
 
 CONF_EMAIL = "email"                  # google account email
 CONF_OAUTH_TOKEN = "oauth_token"      # one-time oauth2_4/... token from sign-in

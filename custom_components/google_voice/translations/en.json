@@ -3,12 +3,7 @@
     "step": {
       "user": {
         "title": "Google Voice",
-        "description": "Choose how to sign in. If you are not sure, use the first option.",
-        "menu_options": {
-          "sign_in": "Sign in with Google",
-          "master_token": "Use a master token I already have",
-          "bearer": "Use a temporary access token (testing)"
-        }
+        "description": "Choose how to sign in. If you are not sure, use the first option."
       },
       "sign_in": {
         "title": "Sign in with Google",
@@ -24,15 +19,7 @@
       },
       "reauth_confirm": {
         "title": "Sign in to Google Voice again",
-        "description": "Google no longer accepts the saved sign-in.\n\n1. Open {signin_url} in a private browser window and sign in with the Google account that has Voice.\n2. Click **I agree** if Google asks. The page may then load forever. That is expected.\n3. Open the browser's developer tools (F12). Under **Application** (Chrome, Edge) or **Storage** (Firefox), open the cookies for accounts.google.com and copy the value of **oauth_token**.\n4. Paste it below. It works only once and expires quickly, so submit it right away.",
-        "data": {
-          "email": "Google account email",
-          "oauth_token": "Value of the oauth_token cookie"
-        },
-        "data_description": {
-          "email": "The full address, including the part after the @.",
-          "oauth_token": "Usually starts with oauth2_4/"
-        }
+        "description": "Google no longer accepts the saved sign-in. Choose how to sign in again."
       },
       "master_token": {
         "title": "Use a master token",
@@ -54,6 +41,20 @@
         "data": {
           "auth_token": "Access token"
         }
+      },
+      "browser": {
+        "title": "Sign in with Google",
+        "description": "This needs the Google Voice sign-in extension in Chrome or Edge on this computer. [How to install it]({extension_url})\n\nEnter your account and submit. Google's sign-in page opens in a new tab. When you have signed in, the extension asks before it sends the sign-in back to Home Assistant.",
+        "data": {
+          "email": "Google account email"
+        },
+        "data_description": {
+          "email": "The full address, including the part after the @."
+        }
+      },
+      "google": {
+        "title": "Waiting for Google",
+        "description": "Sign in on the Google page that opened, and click **I agree** if Google asks. If the extension does not react, check that it is installed, then start again."
       }
     },
     "error": {

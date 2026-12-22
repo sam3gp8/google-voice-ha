@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Send sign-in to Home Assistant</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 4rem auto; padding: 0 1rem; }
+      code { font-size: 1.1em; overflow-wrap: anywhere; }
+      button { font: inherit; padding: .5rem 1rem; margin-right: .5rem; }
+    </style>
+  </head>
+  <body>
+    <h1>Send sign-in to Home Assistant?</h1>
+    <div id="ready" hidden>
+      <p>You are signed in to Google. The sign-in will be sent to:</p>
+      <p><code id="target"></code></p>
+      <p>Only continue if this is your own Home Assistant. Whoever gets the
+        sign-in can use your Google account.</p>
+      <form id="form" method="post">
+        <input type="hidden" name="oauth_token">
+        <button type="submit">Send</button>
+        <button type="button" id="cancel">Cancel</button>
+      </form>
+    </div>
+    <p id="nothing" hidden>There is no sign-in waiting. Start again from Home Assistant.</p>
+    <script type="module" src="confirm.js"></script>
+  </body>
+</html>
