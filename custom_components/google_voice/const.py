@@ -38,6 +38,8 @@ RPC = {
     "recordings_get":     "voiceclient/recordings/get",
     "attachments_get":    "voiceclient/attachments/get",
     "account_get":        "voiceclient/account/get",
+    # Calling sign-in for the Voice apps (name from the web client).
+    "sip_register_info":  "voiceclient/sipregisterinfo/get",
 }
 
 # One-time sign-in page that yields the `oauth_token` (oauth2_4/...) cookie the

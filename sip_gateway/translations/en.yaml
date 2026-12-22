@@ -1,0 +1,38 @@
+configuration:
+  sip_port:
+    name: SIP port
+    description: Port for phones and apps to sign in to. Home Assistant's own VoIP integration uses 5060, so the default is 5070.
+  rtp_start:
+    name: First audio port
+    description: Calls carry audio on UDP ports from here to the last audio port.
+  rtp_end:
+    name: Last audio port
+  extensions:
+    name: Extensions
+    description: One entry per phone, softphone or app. Each signs in with its number as the user name and its password, which needs at least 8 characters.
+  ring_on_incoming:
+    name: Ring on incoming calls
+    description: Extensions that ring when someone calls your Google Voice number. Can include the Home Assistant extension.
+  home_assistant_extension:
+    name: Home Assistant extension
+    description: A number that rings Home Assistant's VoIP integration, so Assist answers. Leave empty to leave Home Assistant out.
+  home_assistant_host:
+    name: Home Assistant address
+    description: Where the VoIP integration listens. 127.0.0.1 when Home Assistant runs on this machine.
+  home_assistant_port:
+    name: Home Assistant SIP port
+    description: The VoIP integration's SIP port, 5060 unless you changed it.
+  google_voice_mode:
+    name: Google Voice
+    description: "off: calls between extensions only. gvsip: experimental, signs in to Google Voice's SIP service the way Obihai devices did. Google may refuse it."
+  google_voice_number:
+    name: Google Voice number
+  google_refresh_token:
+    name: Google refresh token
+    description: Only for gvsip. An OAuth refresh token for Google Voice.
+  google_oauth_client_id:
+    name: Google OAuth client ID
+    description: Only for gvsip. The client the refresh token was issued to.
+  google_oauth_client_secret:
+    name: Google OAuth client secret
+    description: Only for gvsip.
