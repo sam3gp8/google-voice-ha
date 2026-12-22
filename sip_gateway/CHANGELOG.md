@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.1]
+
+### Fixed
+- After the add-on restarted or updated, calls to a phone failed with "Could not create dialog to invalid URI '101'" until the phone signed in again. Registrations are now kept in the add-on's own data. Each phone has to sign in once more after this update. Phones that use TCP still have to reconnect after a restart.
+- A call now rings every address a phone is signed in from. Before, an old address could take the call when the phone had moved to a new one.
+- Stopping the add-on took 10 seconds and ended with Asterisk being killed. It now stops cleanly in about a second.
+
+### Changed
+- When no phone that should ring is signed in, the log says so: "Call not delivered: 101 not signed in to the gateway".
+
 ## [0.3.0]
 
 ### Fixed

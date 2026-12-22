@@ -40,13 +40,13 @@ def test_gvsip_trunk():
     assert "client_uri=sip:+15552345678@obihai.sip.google.com" in pjsip
     assert "media_encryption=sdes" in pjsip
     assert "Dial(PJSIP/${EXTEN}@google-voice,60)" in out["extensions.conf"]
-    assert "Dial(PJSIP/101,30)" in out["extensions.conf"].split("[from-google-voice]")[1]
+    assert "Dial(${PJSIP_DIAL_CONTACTS(101)},30)" in out["extensions.conf"].split("[from-google-voice]")[1]
 
 
 def test_incoming_calls_can_ring_home_assistant():
     out = files(**GVSIP, home_assistant_extension="200", ring_on_incoming=["101", "200"])
     incoming = out["extensions.conf"].split("[from-google-voice]")[1]
-    assert "Dial(PJSIP/101&PJSIP/home-assistant,30)" in incoming
+    assert "Dial(${PJSIP_DIAL_CONTACTS(101)}&PJSIP/home-assistant,30)" in incoming
     assert "contact=sip:127.0.0.1:5060" in out["pjsip.conf"]
 
 
@@ -137,6 +137,8 @@ def test_asterisk_loads_only_what_it_needs_and_stays_quiet():
     out = files()
     assert "autoload=no" in out["modules.conf"]
     assert "verbose=0" in out["asterisk.conf"]
+    # Registrations live here, and only /data outlives the add-on's container.
+    assert "[directories]\nastdbdir => /data/asterisk\n" in out["asterisk.conf"]
     for name in ("udptl.conf", "acl.conf", "manager.conf", "cdr.conf", "indications.conf"):
         assert name in out
 

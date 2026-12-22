@@ -25,6 +25,10 @@ Google Voice number go through an experimental trunk that may not work, see
 
 Dial another extension's number to call it.
 
+The gateway remembers signed-in phones when the add-on restarts or updates, so
+calls reach them right away. That needs UDP. A phone on TCP loses its
+connection in a restart and gets calls again once it reconnects.
+
 Every extension offers several codecs at once, best first: `opus,g722,ulaw,alaw`
 unless you set `codecs`. Each extension can have its own list too, such as
 `codecs: ulaw` for an old phone. Asterisk converts between them, so phones with
