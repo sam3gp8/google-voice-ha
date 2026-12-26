@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0]
+
+### Added
+- The gateway tells Home Assistant who is calling as soon as a call to your Google Voice number comes in, which extension answers it and when it ends. The Google Voice integration 0.9.0 shows it in its incoming call sensor. It works with an empty `call_numbers` too. Not yet tried with a real call.
+
 ## [0.6.0]
 
 ### Added

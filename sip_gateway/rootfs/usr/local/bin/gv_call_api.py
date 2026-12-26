@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Place spoken calls for the Google Voice integration's place_call action.
+"""Place spoken calls for the Google Voice integration, and report incoming ones.
 
     Home Assistant --HTTP--> 127.0.0.1:5091 --manager--> Asterisk --> Google Voice
 
@@ -10,6 +10,10 @@ plays the file and answers when the call has ended:
      "answered": true, "duration": 12.3, "reason": "..."}
 
 A call that was not placed gets a 4xx or 5xx answer with {"error": "..."}.
+
+GET /incoming stays open and sends the calls to the Google Voice number that
+ring or are answered now, as a line of JSON after each change, see
+incoming_calls.py.
 
 Only this machine can connect, and every request needs the key that the
 integration keeps in Home Assistant's private storage. The number has to be in
@@ -26,18 +30,21 @@ import logging
 import secrets
 import time
 import wave
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from aiohttp import web
 
 from call_rules import NumberRefused, check_number, is_allowed
+from incoming_calls import IncomingCalls
 
 RATE = 16000
 MAX_SECONDS = 120
 RING_SECONDS = 45
 # The dialplan's wait for the other side to stop talking, plus some slack.
 EXTRA_SECONDS = 40
+_BAD_KEY = "The key does not match the one in Home Assistant's storage"
 _LOG = logging.getLogger("gv_call_api")
 
 # Q.850 causes that Asterisk gives a call that was not answered.
@@ -125,7 +132,7 @@ class Manager:
         self._reader, self._writer = reader, writer
 
     @classmethod
-    async def connect(cls, port: int, secret: str) -> "Manager":
+    async def connect(cls, port: int, secret: str, user: str = "calls") -> "Manager":
         try:
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
         except OSError as err:
@@ -133,7 +140,7 @@ class Manager:
         manager = cls(reader, writer)
         try:
             await reader.readline()  # the greeting
-            await manager.send({"Action": "Login", "Username": "calls", "Secret": secret,
+            await manager.send({"Action": "Login", "Username": user, "Secret": secret,
                                 "ActionID": "login"})
             while (reply := await manager.receive()).get("ActionID") != "login":
                 pass
@@ -179,11 +186,29 @@ class CallApi:
         self._options, self._key_file, self._secret_file = options, key_file, secret_file
         self._audio_dir, self._manager_port = audio_dir, manager_port
         self._busy = False
+        self.incoming = IncomingCalls(self._watch)
+
+    async def _watch(self) -> Manager:
+        return await Manager.connect(
+            self._manager_port, self._secret_file.read_text().strip(), "incoming")
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=(MAX_SECONDS + 5) * RATE * 2)
         app.router.add_post("/call", self._handle)
+        app.router.add_get("/incoming", self._handle_incoming)
+        app.cleanup_ctx.append(self._follow_incoming)
         return app
+
+    async def _follow_incoming(self, _app: web.Application) -> AsyncIterator[None]:
+        task = asyncio.create_task(self.incoming.run())
+        yield
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _handle_incoming(self, request: web.Request) -> web.StreamResponse:
+        if not self._authorized(request):
+            return _error(401, _BAD_KEY)
+        return await self.incoming.stream(request)
 
     def _authorized(self, request: web.Request) -> bool:
         try:
@@ -196,7 +221,7 @@ class CallApi:
 
     async def _handle(self, request: web.Request) -> web.Response:
         if not self._authorized(request):
-            return _error(401, "The key does not match the one in Home Assistant's storage")
+            return _error(401, _BAD_KEY)
         options = json.loads(self._options.read_text())
         try:
             number = check_number(request.query.get("number", ""))
@@ -293,7 +318,8 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s calls: %(message)s")
     api = CallApi(options=args.options, key_file=args.key, secret_file=args.manager_secret,
                   audio_dir=args.audio_dir, manager_port=args.manager_port)
-    web.run_app(api.app(), host="127.0.0.1", port=args.port, access_log=None, print=None)
+    web.run_app(api.app(), host="127.0.0.1", port=args.port, access_log=None, print=None,
+                shutdown_timeout=1)
 
 
 if __name__ == "__main__":

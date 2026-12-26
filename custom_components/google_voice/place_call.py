@@ -21,15 +21,18 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
+from homeassistant.util.hass_dict import HassKey
 
 from .api import normalize_number
 from .const import DOMAIN
 
 EVENT_CALL_ENDED = f"{DOMAIN}_call_ended"
 # CALL_API_PORT in the add-on's render_config.py. Only this machine can reach it.
-GATEWAY_URL = "http://127.0.0.1:5091/call"
+GATEWAY = "http://127.0.0.1:5091"
+GATEWAY_URL = f"{GATEWAY}/call"
 STORAGE_KEY = f"{DOMAIN}.call_gateway"
 STORAGE_VERSION = 1
+_KEY_LOCK: HassKey[asyncio.Lock] = HassKey(f"{DOMAIN}_gateway_key_lock")
 # The add-on ends a call itself well before this: 45 seconds of ringing, 40 for
 # the greeting and 120 for the message.
 _TIMEOUT = aiohttp.ClientTimeout(total=300, connect=10)
@@ -52,8 +55,6 @@ _SCHEMA = vol.Schema({
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    key_lock = asyncio.Lock()
-
     async def _place_call(call: ServiceCall) -> ServiceResponse:
         try:
             number = normalize_number(call.data["number"])
@@ -61,9 +62,7 @@ def async_register(hass: HomeAssistant) -> None:
             raise ServiceValidationError(str(err)) from err
         audio = await _speak(hass, call.data["message"], call.data.get("tts_entity"),
                              call.data.get("language"), call.data.get("voice"))
-        async with key_lock:
-            key = await _gateway_key(hass)
-        result = await _ask_gateway(hass, number, audio, key)
+        result = await _ask_gateway(hass, number, audio, await async_gateway_key(hass))
         hass.bus.async_fire(EVENT_CALL_ENDED, result, context=call.context)
         return result
 
@@ -71,14 +70,16 @@ def async_register(hass: HomeAssistant) -> None:
                                  supports_response=SupportsResponse.OPTIONAL)
 
 
-async def _gateway_key(hass: HomeAssistant) -> str:
-    store: Store[dict] = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
-    saved = await store.async_load()
-    if saved and saved.get("key"):
-        return saved["key"]
-    key = secrets.token_urlsafe(32)
-    await store.async_save({"key": key})
-    return key
+async def async_gateway_key(hass: HomeAssistant) -> str:
+    """Return the key the add-on expects, made up at the first use."""
+    async with hass.data.setdefault(_KEY_LOCK, asyncio.Lock()):
+        store: Store[dict] = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+        saved = await store.async_load()
+        if saved and saved.get("key"):
+            return saved["key"]
+        key = secrets.token_urlsafe(32)
+        await store.async_save({"key": key})
+        return key
 
 
 async def _speak(hass: HomeAssistant, message: str, engine: str | None,

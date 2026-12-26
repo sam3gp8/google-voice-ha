@@ -156,6 +156,15 @@ The integration and the add-on talk on ports 5091 and 5092, which only this
 machine can reach, with a key that the integration makes up and keeps in Home
 Assistant's private storage. There is nothing to set up.
 
+## Who is calling
+
+When a call to your Google Voice number comes in, the gateway tells the Google
+Voice integration (0.9.0 or later) the caller's number, which extension answers
+and when the call ends. The integration's incoming call sensor shows it, so that
+Home Assistant and Jarvis can
+[announce who is calling](https://github.com/sam3gp8/google-voice-ha#announce-who-is-calling).
+There is nothing to set up here.
+
 ## Google Voice
 
 `google_voice_mode` picks how the gateway reaches your Google Voice number.

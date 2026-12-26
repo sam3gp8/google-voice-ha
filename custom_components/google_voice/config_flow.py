@@ -7,7 +7,10 @@ from urllib.parse import quote
 
 import voluptuous as vol
 from homeassistant.components import http
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_REAUTH, ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.config_entry_oauth2_flow import HEADER_FRONTEND_BASE
 from homeassistant.helpers.network import get_url
@@ -21,10 +24,11 @@ from .auth import (
     generate_android_id, normalize_android_id,
 )
 from .const import (
-    CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_EMAIL, CONF_MASTER_TOKEN,
-    CONF_OAUTH_TOKEN, DOMAIN, EMBEDDED_SETUP_URL, EXTENSION_FRAGMENT,
+    CONF_ANDROID_ID, CONF_AUTH_TOKEN, CONF_CALLER_NAMES, CONF_EMAIL,
+    CONF_MASTER_TOKEN, CONF_OAUTH_TOKEN, DOMAIN, EMBEDDED_SETUP_URL, EXTENSION_FRAGMENT,
     EXTENSION_HELP_URL,
 )
+from .incoming import parse_caller_name
 from .sign_in_view import async_register_view, callback_path
 
 _EMAIL = TextSelector(TextSelectorConfig(type=TextSelectorType.EMAIL))
@@ -47,6 +51,9 @@ _MASTER_SCHEMA = vol.Schema({
     vol.Required(CONF_MASTER_TOKEN): _SECRET,
     vol.Required(CONF_ANDROID_ID): TextSelector(),
 })
+_OPTIONS_SCHEMA = vol.Schema({
+    vol.Optional(CONF_CALLER_NAMES): TextSelector(TextSelectorConfig(multiple=True)),
+})
 _BEARER_SCHEMA = vol.Schema({vol.Required(CONF_AUTH_TOKEN): _SECRET})
 
 
@@ -58,6 +65,11 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
         self._email = ""
         self._oauth_token = ""
         self._credentials: dict[str, str] = {}
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return GoogleVoiceOptionsFlow()
 
     async def async_step_user(self, user_input=None) -> ConfigFlowResult:
         return self.async_show_menu(step_id="user", menu_options={
@@ -219,3 +231,25 @@ class GoogleVoiceConfigFlow(ConfigFlow, domain=DOMAIN):
                 entry, unique_id=email, title=email, data=data)
         self._abort_if_unique_id_configured()
         return self.async_create_entry(title=email or "Google Voice", data=data)
+
+
+class GoogleVoiceOptionsFlow(OptionsFlow):
+    """Names for callers. Read at each call, so no reload is needed."""
+
+    async def async_step_init(self, user_input=None) -> ConfigFlowResult:
+        errors, detail = {}, ""
+        if user_input is not None:
+            names = [line.strip() for line in user_input.get(CONF_CALLER_NAMES, [])
+                     if line.strip()]
+            for line in names:
+                try:
+                    parse_caller_name(line)
+                except ValueError:
+                    errors, detail = {"base": "invalid_caller_name"}, line
+                    break
+            else:
+                return self.async_create_entry(data={CONF_CALLER_NAMES: names})
+        return self.async_show_form(
+            step_id="init", errors=errors, description_placeholders={"detail": detail},
+            data_schema=self.add_suggested_values_to_schema(
+                _OPTIONS_SCHEMA, user_input or self.config_entry.options))

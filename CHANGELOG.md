@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.0]
+
+Home Assistant and Jarvis can announce who is calling.
+
+### Added
+- An incoming call sensor, `sensor.google_voice_incoming_call`. It is `ringing`, `answered` or `idle`, with the caller's name and number and the extension that answered as attributes. It needs the SIP gateway add-on 0.7.0 and is unavailable without it. Not yet tried with a real call.
+- A `google_voice_incoming_call` event for each new call.
+- Names for callers: open the integration's **Configure** and add entries such as `Mom: +15551234567`.
+
 ## [0.8.0]
 
 Calls can use a specific voice.
