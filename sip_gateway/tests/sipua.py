@@ -1,7 +1,7 @@
 """A tiny SIP user agent over UDP, just enough to test the gateway.
 
-It registers with digest sign-in, places a call and listens for one. It does
-not send or receive audio.
+It registers with digest sign-in, places a call and listens for one. It sends
+key presses, but no audio, and does not listen to any.
 """
 from __future__ import annotations
 
@@ -9,12 +9,15 @@ import hashlib
 import re
 import secrets
 import socket
+import struct
 import time
 
 SDP = (
     "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
     "m=audio 40000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n"
 )
+KEYS_SDP = SDP.replace("RTP/AVP 0", "RTP/AVP 0 101") + (
+    "a=rtpmap:101 telephone-event/8000\r\na=fmtp:101 0-16\r\n")
 
 
 def _md5(text: str) -> str:
@@ -39,12 +42,15 @@ class UA:
         self.sock.bind(("127.0.0.1", port))
         self.sock.settimeout(0.5)
         self.port = self.sock.getsockname()[1]
+        self.rtp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.rtp_sequence = 0
         self.cseq = 0
         self.call_id = secrets.token_hex(8)
         self.tag = secrets.token_hex(4)
 
     def close(self) -> None:
         self.sock.close()
+        self.rtp.close()
 
     def _request(self, method: str, uri: str, to: str, extra: str = "", body: str = "") -> str:
         self.cseq += 1
@@ -132,6 +138,48 @@ class UA:
         uri = f"sip:{number}@127.0.0.1:{self.server[1]}"
         first = self._with_auth("INVITE", uri, uri, body=SDP)
         return first
+
+    def call_with_keys(self, number: str) -> int:
+        """Place a call that can carry key presses. Returns the gateway's audio port."""
+        self.call_id = secrets.token_hex(8)
+        uri = f"sip:{number}@127.0.0.1:{self.server[1]}"
+        self._send(self._request("INVITE", uri, uri, body=KEYS_SDP))
+        _, headers, _ = self._wait_final()
+        self._send(self._request("INVITE", uri, uri, body=KEYS_SDP, extra=self._authorization(
+            "INVITE", uri, headers["www-authenticate"], "Authorization")))
+        first, _, body = self._wait_final()
+        assert first.startswith("SIP/2.0 200"), first
+        return int(re.search(r"m=audio (\d+)", body).group(1))
+
+    def press(self, keys: str, media_port: int) -> None:
+        """Press keys in an answered call, as RFC 4733 events."""
+        # One source for the whole call: Asterisk ignores audio from another.
+        clock = int(time.monotonic() * 8000)
+        for index, key in enumerate(keys):
+            for step in range(8):
+                self.rtp_sequence += 1
+                self.rtp.sendto(
+                    struct.pack("!BBHII", 0x80, 101 | (0x80 if step == 0 else 0),
+                                self.rtp_sequence, (clock + 8000 * index) % 2**32, 1)
+                    + struct.pack("!BBH", "0123456789*#".index(key), 0x8A if step > 4 else 10,
+                                  160 * (min(step, 5) + 1)),
+                    ("127.0.0.1", media_port))
+                time.sleep(0.02)
+            time.sleep(0.1)
+
+    def wait_for_bye(self, timeout: float = 20.0) -> None:
+        """Wait until the gateway ends the call."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                data, _ = self.sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            if data.startswith((b"BYE", b"OPTIONS")):
+                self._answer(data, "200 OK")
+                if data.startswith(b"BYE"):
+                    return
+        raise TimeoutError("the call did not end")
 
     def _answer(self, data: bytes, status: str) -> None:
         _, headers, _ = parse(data)

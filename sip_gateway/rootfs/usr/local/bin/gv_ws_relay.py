@@ -7,9 +7,9 @@ connections but cannot open one, so this relay sits between them:
 
     Asterisk --SIP over TCP--> 127.0.0.1:<port> --SIP over WSS--> Google
 
-Each TCP connection from Asterisk gets its own WebSocket. Only SIP headers that
-name a transport or an address are changed; message bodies, and with them the
-calls' audio setup, pass through untouched:
+Each TCP connection from Asterisk gets its own WebSocket. SIP headers that name
+a transport or an address are changed. Message bodies, and with them the calls'
+audio setup, pass through untouched, except for the last point here:
 
 - Asterisk's own Via and Contact addresses are replaced by a made-up
   ".invalid" host with transport WS, as browsers do, and put back on the way in.
@@ -22,6 +22,9 @@ calls' audio setup, pass through untouched:
 - Google's Contact and Record-Route addresses are replaced by addresses of this
   relay that carry a token, and put back when Asterisk sends to them. That keeps
   every later request of a call going through the relay.
+- Key presses that Google offers only at Opus's 48000 Hz clock are shown to
+  Asterisk as 8000 Hz, the only one Asterisk 20 knows, and back in its answer.
+  The clock only gives a key's length, so the keys themselves are not affected.
 
 Usage: gv_ws_relay.py [--listen 127.0.0.1:5090] [--url wss://...]
 """
@@ -54,6 +57,11 @@ _COMPACT = {"v": "via", "m": "contact", "l": "content-length", "i": "call-id",
             "f": "from", "t": "to", "k": "supported", "c": "content-type"}
 _URI_HOSTPORT = re.compile(r"^(sips?:)(?:([^@;>]*)@)?(\[[^\]]+\]|[^:;>?]+)(?::(\d+))?(.*)$",
                            re.IGNORECASE)
+
+
+# Key presses in a call's audio setup (RFC 4733), at the two clocks in use.
+_KEYS_8K = re.compile(rb"(a=rtpmap:\d+ telephone-event/)8000\b", re.IGNORECASE)
+_KEYS_48K = re.compile(rb"(a=rtpmap:\d+ telephone-event/)48000\b", re.IGNORECASE)
 
 
 class SipError(ValueError):
@@ -180,6 +188,7 @@ class Rewriter:
     service_route: list[str] = field(default_factory=list)
     _vias: dict[str, str] = field(default_factory=dict)
     _tokens: dict[str, str] = field(default_factory=dict)
+    _fast_keys: dict[str, None] = field(default_factory=dict)  # Call-IDs, see incoming()
 
     # ---------------------------------------------------------- to Google
 
@@ -219,7 +228,10 @@ class Rewriter:
                 # that Google gave at sign-in.
                 index = next(i for i, (n, _) in enumerate(headers) if _canonical(n) == "via")
                 headers.insert(index + 1, ("Route", ", ".join(self.service_route)))
-        return Message(start, headers, msg.body)
+        body = msg.body
+        if body and _call_id(msg) in self._fast_keys:
+            body = _KEYS_8K.sub(rb"\g<1>48000", body)
+        return Message(start, headers, body)
 
     def _register_params(self, entry: str) -> str:
         for name, value in self.register_params.items():
@@ -296,7 +308,13 @@ class Rewriter:
         if msg.is_request:
             method, uri, version = start.split(" ", 2)
             start = f"{method} {self._show_own_uri(uri)} {version}"
-        return Message(start, headers, msg.body)
+        body = msg.body
+        if _KEYS_48K.search(body) and not _KEYS_8K.search(body):
+            self._fast_keys[_call_id(msg)] = None
+            if len(self._fast_keys) > 64:
+                self._fast_keys.pop(next(iter(self._fast_keys)))
+            body = _KEYS_48K.sub(rb"\g<1>8000", body)
+        return Message(start, headers, body)
 
     def _show_via(self, via: str) -> str:
         branch = _param(via, "branch")
@@ -329,6 +347,10 @@ class Rewriter:
         return f"<{new}>{after}"
 
 
+def _call_id(msg: Message) -> str:
+    return (msg.values("call-id") or [""])[0]
+
+
 def _last4(uri: str) -> str:
     digits = re.sub(r"\D", "", uri.split("@")[0])
     return f"…{digits[-4:]}" if len(digits) >= 4 else "a private number"
@@ -348,7 +370,10 @@ def describe(msg: Message, direction: str) -> str | None:
     if msg.is_request and msg.start.startswith("INVITE ") \
             and "tag=" not in "".join(msg.values("to")):
         if direction == "in":
-            return f"Incoming call from {_last4((msg.values('from') or [''])[0].split(':', 1)[-1])}"
+            line = f"Incoming call from {_last4((msg.values('from') or [''])[0].split(':', 1)[-1])}"
+            if msg.body and b"telephone-event/" not in msg.body.lower():
+                line += ". Google sends no key presses with it, so an extension can't be entered"
+            return line
         return f"Outgoing call to {_last4(msg.start.split()[1].split(':', 1)[-1])}"
     if direction == "in" and not msg.is_request and method == "INVITE":
         status = msg.start.split(" ", 2)[1]

@@ -54,6 +54,42 @@ Add the Home Assistant extension to `ring_on_incoming` to have Assist answer
 calls to your Google Voice number. Home Assistant can only call extensions, not
 outside numbers.
 
+## Let outside callers enter an extension
+
+Calls to your Google Voice number normally ring every phone in
+`ring_on_incoming`. To let callers reach one extension, list the extensions
+they may enter:
+
+```yaml
+outside_extensions:
+  - "101"
+  - "102"
+```
+
+The gateway then answers each incoming call and says "If you know your party's
+extension, you may dial it at any time." The caller enters the number on their
+keypad and only that phone rings. If they enter nothing for 4 seconds, the
+phones in `ring_on_incoming` ring as before. After a wrong number, or when
+nobody picks up, they can try again, three times at most.
+
+- **The gateway answers every call.** Your other Google Voice devices stop
+  ringing after a moment, and Google's voicemail no longer takes calls that
+  nobody picks up. Callers hear that nobody is available instead. Leave the
+  list empty to keep things as they were.
+- **Only the listed extensions can be reached**, and never an outside number.
+  Think twice before listing the Home Assistant extension: anyone who calls
+  your number could then talk to Assist, which can control your home.
+- **To dial an extension straight from your contacts**, save the number with
+  pauses and the extension after it, such as `+15551234567,,101`.
+
+The log shows `Outside caller entered 101`. If it says that Google sends no key
+presses with a call, callers can't enter an extension on that call, and it
+rings the usual phones.
+
+The greeting is cut from Asterisk's English sounds, recorded by Allison Smith
+for Digium, under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+
 ## Calls from Home Assistant and Jarvis
 
 The Google Voice integration 0.7.0 has an action that calls a number from your
@@ -129,7 +165,8 @@ Assistant's private storage. There is nothing to set up.
 The gateway connects the way Google Voice's web app does: SIP over a WebSocket
 to `wss://web.voice.telephony.goog/websocket`, with WebRTC audio. Outside
 numbers dialed as `5551234567`, `15551234567`, `+15551234567` or `011…` go out
-on your Google Voice number, and calls to your number ring `ring_on_incoming`.
+on your Google Voice number, and calls to your number ring `ring_on_incoming`
+or get [a menu](#let-outside-callers-enter-an-extension).
 
 It needs:
 

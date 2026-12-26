@@ -50,6 +50,24 @@ def test_incoming_calls_can_ring_home_assistant():
     assert "contact=sip:127.0.0.1:5060" in out["pjsip.conf"]
 
 
+def test_no_menu_unless_extensions_are_listed():
+    out = files(**GVSIP)["extensions.conf"]
+    assert "Answer" not in out and "extension-menu" not in out
+
+
+def test_outside_callers_reach_only_the_listed_extensions():
+    opts = rc.parse_options({
+        **BASE, **GVSIP, "home_assistant_extension": "200", "outside_extensions": ["102"],
+        "extensions": [{"number": n, "password": f"secret-{n}"} for n in ("101", "102")]})
+    out = rc.render(opts)["extensions.conf"]
+    menu = out.split("[extension-menu]")[1]
+    reachable = menu.split("[outside-extensions]")[1]
+    assert [line.split()[2] for line in reachable.splitlines() if line.startswith("exten")] == [
+        "102,1,Playback(transfer)", "_[0-9*A-D]!,1,Set(PROMPT=pbx-invalid)"]
+    assert "include" not in menu and "outbound" not in menu
+    assert "callers can enter 102." in rc.summary(opts)
+
+
 def test_home_assistant_cannot_call_outside_numbers():
     out = files(**GVSIP, home_assistant_extension="200")
     from_ha = out["extensions.conf"].split("[from-home-assistant]")[1].split("[outbound]")[0]
@@ -63,6 +81,7 @@ def test_home_assistant_cannot_call_outside_numbers():
     ({"extensions": [{"number": "0", "password": "long-enough"}]}, "2 to 6 digits"),
     ({"extensions": []}, "at least one extension"),
     ({"ring_on_incoming": ["999"]}, "unknown extensions"),
+    ({"outside_extensions": ["999"]}, "outside_extensions lists unknown"),
     ({"sip_port": 10050}, "inside the RTP range"),
     ({"home_assistant_extension": "101"}, "same number"),
     ({"google_voice_mode": "webrtc"}, "off, web or gvsip"),
