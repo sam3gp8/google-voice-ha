@@ -216,6 +216,63 @@ def test_gvsip_trunk_loads_with_google_oauth(gateway):
     assert "PJSIP/${EXTEN}@google-voice" in cli("dialplan show outbound")
 
 
+# ------------------------------------------------- Menu for outside callers
+
+@pytest.fixture
+def menu(gateway, monkeypatch):
+    """The gateway with its menu on, a phone at 101 and 103, and an outside caller.
+
+    The caller signs in as 102, which is moved to where Google's calls come in.
+    """
+    monkeypatch.setattr(rc, "MENU_GREETING", str(
+        Path(rc.__file__).parents[2] / "share/gv-gateway/extension-menu"))
+    raw = options(google_voice_mode="gvsip", google_voice_number="+15552345678",
+                  google_refresh_token="1//test", google_oauth_client_id="id",
+                  google_oauth_client_secret="test-secret", outside_extensions=["103"])
+    raw["extensions"].append({"number": "103", "name": "Office", "password": "secret-103"})
+    files = rc.render(rc.parse_options(raw))
+    before, after = files["pjsip.conf"].split("[102]", 1)
+    files["pjsip.conf"] = before + "[102]" + after.replace(
+        "context=from-local", "context=from-google-voice", 1)
+    gateway(None, files=files)
+    uas = {n: UA(n, f"secret-{n}", SIP_PORT) for n in ("101", "102", "103")}
+    for ua in uas.values():
+        assert ua.register().startswith("SIP/2.0 200")
+    yield uas
+    for ua in uas.values():
+        ua.close()
+
+
+def test_an_outside_caller_reaches_the_extension_they_enter(menu):
+    port = menu["102"].call_with_keys("s1")
+    time.sleep(2)  # during the greeting
+    thread, answered = in_thread(menu["103"].answer_call)
+    menu["102"].press("103", port)
+    thread.join()
+    assert menu["103"].hang_up(answered["value"]).startswith("SIP/2.0 200")
+    menu["102"].wait_for_bye()
+
+
+def test_an_outside_caller_who_enters_nothing_rings_the_usual_phones(menu):
+    menu["102"].call_with_keys("s1")
+    answered = menu["101"].answer_call(timeout=20)
+    assert menu["101"].hang_up(answered).startswith("SIP/2.0 200")
+    menu["102"].wait_for_bye()
+
+
+def test_an_outside_caller_cannot_enter_an_extension_that_is_not_listed(menu):
+    thread, ring = in_thread(menu["103"].wait_for_invite, 20)
+    port = menu["102"].call_with_keys("s1")
+    time.sleep(2)
+    menu["102"].press("101", port)
+    with pytest.raises(TimeoutError):
+        menu["101"].wait_for_invite(timeout=1.5)
+    # Told so, and heard when they try again before the message ends.
+    menu["102"].press("103", port)
+    thread.join()
+    assert "from" in ring["value"]
+
+
 # ------------------------------------------------- Google Voice, web app way
 
 import asyncio

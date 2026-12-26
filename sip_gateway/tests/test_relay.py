@@ -134,6 +134,36 @@ def test_body_is_untouched_and_length_recomputed():
     assert f"Content-Length: {len(body)}".encode() in encoded
 
 
+def _setup(start, *events):
+    body = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n" + "".join(
+        f"a=rtpmap:{pt} telephone-event/{rate}\r\n" for pt, rate in events)
+    return parse(f"{start}\r\nFrom: <sip:+15557654321@x>;tag=a\r\nTo: <sip:u@x>\r\n"
+                 f"Call-ID: k1\r\nCSeq: 1 INVITE\r\n\r\n{body}".encode())
+
+
+def test_key_presses_at_48000_are_shown_to_asterisk_as_8000():
+    rw = rewriter()
+    seen = rw.incoming(_setup("INVITE sip:u@x SIP/2.0", (110, 48000)))
+    assert b"a=rtpmap:110 telephone-event/8000\r\n" in seen.body
+    assert b"opus/48000/2" in seen.body
+    answer = rw.outgoing(_setup("SIP/2.0 200 OK", (110, 8000)))
+    assert b"a=rtpmap:110 telephone-event/48000\r\n" in answer.body
+
+
+def test_key_presses_already_at_8000_are_left_alone():
+    rw = rewriter()
+    offer = _setup("INVITE sip:u@x SIP/2.0", (110, 48000), (126, 8000))
+    assert rw.incoming(offer).body == offer.body
+    answer = _setup("SIP/2.0 200 OK", (126, 8000))
+    assert rw.outgoing(answer).body == answer.body
+
+
+def test_the_log_says_when_a_call_carries_no_key_presses():
+    assert "no key presses" in relay.describe(_setup("INVITE sip:u@x SIP/2.0"), "in")
+    assert relay.describe(_setup("INVITE sip:u@x SIP/2.0", (126, 8000)), "in") \
+        == "Incoming call from …4321"
+
+
 def test_bad_message_is_refused():
     with pytest.raises(relay.SipError):
         parse(b"REGISTER sip:x SIP/2.0\r\nno colon here\r\n\r\n")

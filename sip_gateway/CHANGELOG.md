@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0]
+
+### Added
+- People who call your Google Voice number can enter an extension on their keypad and ring only that phone. List the extensions they may enter in the new `outside_extensions` option. The gateway then answers every incoming call with a short menu, so your other Google Voice devices stop ringing and Google's voicemail no longer picks up. Callers who enter nothing ring `ring_on_incoming` as before. The list is empty at first, which means no menu. Not yet tried with a real call.
+- The log says when Google sends no key presses with an incoming call.
+
 ## [0.5.0]
 
 ### Added

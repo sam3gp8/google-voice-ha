@@ -16,6 +16,9 @@ configuration:
   ring_on_incoming:
     name: Ring on incoming calls
     description: Extensions that ring when someone calls your Google Voice number. Can include the Home Assistant extension.
+  outside_extensions:
+    name: Extensions outside callers can enter
+    description: "Extensions that someone calling your Google Voice number can reach by entering the number on their keypad. Listing any makes the gateway answer every incoming call with a short menu, so your other Google Voice devices stop ringing and Google's voicemail no longer picks up. Callers who enter nothing ring the extensions above. Empty means no menu."
   home_assistant_extension:
     name: Home Assistant extension
     description: A number that rings Home Assistant's VoIP integration, so Assist answers. Leave empty to leave Home Assistant out.
