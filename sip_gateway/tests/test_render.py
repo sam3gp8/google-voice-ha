@@ -1,5 +1,6 @@
 """Check the options the add-on accepts and the configuration it writes."""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -43,29 +44,57 @@ def test_gvsip_trunk():
     assert "Dial(${PJSIP_DIAL_CONTACTS(101)},30)" in out["extensions.conf"].split("[from-google-voice]")[1]
 
 
-def test_incoming_calls_can_ring_home_assistant():
-    out = files(**GVSIP, home_assistant_extension="200", ring_on_incoming=["101", "200"])
-    incoming = out["extensions.conf"].split("[from-google-voice]")[1]
-    assert "Dial(${PJSIP_DIAL_CONTACTS(101)}&PJSIP/home-assistant,30)" in incoming
-    assert "contact=sip:127.0.0.1:5060" in out["pjsip.conf"]
+ALL = {
+    **GVSIP, "home_assistant_extension": "104", "ring_on_incoming": ["101", "102", "104"],
+    "extensions": [{"number": n, "password": f"secret-{n}"} for n in ("101", "102")]}
+ME, OTHER = "+15552223333", "+15554445555"
 
 
-def test_no_menu_unless_extensions_are_listed():
-    out = files(**GVSIP)["extensions.conf"]
-    assert "Answer" not in out and "extension-menu" not in out
+def incoming(**extra):
+    text = files(**{**ALL, **extra})["extensions.conf"]
+    return text.split("[from-google-voice]")[1]
 
 
-def test_outside_callers_reach_only_the_listed_extensions():
-    opts = rc.parse_options({
-        **BASE, **GVSIP, "home_assistant_extension": "200", "outside_extensions": ["102"],
-        "extensions": [{"number": n, "password": f"secret-{n}"} for n in ("101", "102")]})
-    out = rc.render(opts)["extensions.conf"]
-    menu = out.split("[extension-menu]")[1]
-    reachable = menu.split("[outside-extensions]")[1]
-    assert [line.split()[2] for line in reachable.splitlines() if line.startswith("exten")] == [
-        "102,1,Playback(transfer)", "_[0-9*A-D]!,1,Set(PROMPT=pbx-invalid)"]
-    assert "include" not in menu and "outbound" not in menu
-    assert "callers can enter 102." in rc.summary(opts)
+def test_home_assistant_does_not_take_ordinary_calls():
+    out = incoming()
+    assert "home-assistant" not in out and "PJSIP_DIAL_CONTACTS(102)" in out
+    assert "104 answers by itself" in rc.summary(rc.parse_options({**BASE, **ALL}))
+    # A phone that answers by itself can be marked, and then only its callers reach it.
+    auto = [{**ALL["extensions"][0]}, {**ALL["extensions"][1], "auto_answers": True}]
+    assert "(102)" not in incoming(extensions=auto)
+    opts = rc.parse_options({**BASE, **ALL, "extensions": auto, "extension_calling": True})
+    assert opts.outside == {"101": None}
+
+
+def test_menu_needs_extension_calling():
+    for extra in ({}, {"call_menu": True}, {"outside_extensions": ["101"]}):
+        assert "Answer" not in incoming(**extra) and "extension-menu" not in incoming(**extra)
+    opts = rc.parse_options({**BASE, **ALL, "call_menu": True})
+    assert "needs extension calling" in rc.summary(opts)
+    secret = incoming(extension_calling=True)
+    assert "Answer" in secret and rc.MENU_GREETING not in secret
+    assert rc.MENU_GREETING in incoming(extension_calling=True, call_menu=True)
+
+
+def test_who_may_enter_which_extension():
+    def outside(**extra):
+        return rc.parse_options({**BASE, **ALL, "extension_calling": True, **extra}).outside
+
+    assert outside() == {"101": None, "102": None}  # nobody is accepted by 104 yet
+    assert outside(home_assistant_callers=["(555) 222-3333"]) == {
+        "101": None, "102": None, "104": (ME,)}
+    assert outside(home_assistant_callers=["Any"])["104"] is None
+    assert outside(outside_extensions=["102", "104"]) == {"102": None}
+    phones = [{**ALL["extensions"][0], "callers": f"{ME}, {OTHER}"}, ALL["extensions"][1]]
+    assert outside(extensions=phones) == {"101": (ME, OTHER), "102": None}
+
+
+def test_only_accepted_callers_are_answered_when_every_extension_has_a_list():
+    out = incoming(extension_calling=True, outside_extensions=["104"],
+                   home_assistant_callers=[ME]).split("[extension-menu]")[0]
+    before, after = out.split("(known),Answer()")
+    assert "\"${CALLER}\"=\"+15552223333\"" in before and "Dial(" in before
+    assert "Answer" not in before
 
 
 def test_home_assistant_cannot_call_outside_numbers():
@@ -82,6 +111,7 @@ def test_home_assistant_cannot_call_outside_numbers():
     ({"extensions": []}, "at least one extension"),
     ({"ring_on_incoming": ["999"]}, "unknown extensions"),
     ({"outside_extensions": ["999"]}, "outside_extensions lists unknown"),
+    ({"home_assistant_callers": ["bob"]}, "home_assistant_callers must be"),
     ({"sip_port": 10050}, "inside the RTP range"),
     ({"home_assistant_extension": "101"}, "same number"),
     ({"google_voice_mode": "webrtc"}, "off, web or gvsip"),
@@ -175,3 +205,14 @@ def test_codecs_default_and_per_extension():
 def test_unknown_codec_is_refused():
     with pytest.raises(rc.OptionError, match="g729"):
         rc.parse_options({**BASE, "codecs": "opus,g729"})
+
+
+def test_every_option_has_a_label():
+    yaml = pytest.importorskip("yaml")
+    folder = Path(__file__).parents[1]
+    labels = yaml.safe_load((folder / "translations/en.yaml").read_text())["configuration"]
+    config = yaml.safe_load((folder / "config.yaml").read_text())
+    assert set(labels) == set(config["schema"])
+    # Home Assistant hides an option that is optional and has no value yet.
+    for name in ("extension_calling", "call_menu"):
+        assert config["schema"][name] == "bool" and config["options"][name] is False

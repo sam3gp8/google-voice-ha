@@ -50,35 +50,64 @@ Assistant, which you have to allow before it answers.
 Jarvis, or any other app that speaks SIP, signs in like a phone with an
 extension of its own.
 
-Add the Home Assistant extension to `ring_on_incoming` to have Assist answer
-calls to your Google Voice number. Home Assistant can only call extensions, not
+Assist picks up as soon as it is called, so the Home Assistant extension does not
+ring for ordinary calls to your Google Voice number, even if it is in
+`ring_on_incoming`. To reach Assist from outside, turn on
+[extension calling](#let-outside-callers-enter-an-extension) and list your own
+number in `home_assistant_callers`. Home Assistant can only call extensions, not
 outside numbers.
 
 ## Let outside callers enter an extension
 
 Calls to your Google Voice number normally ring every phone in
-`ring_on_incoming`. To let callers reach one extension, list the extensions
-they may enter:
+`ring_on_incoming`. Two switches let callers reach a single extension by
+entering its number on their keypad:
+
+| `extension_calling` | `call_menu` | What a caller gets                               |
+|---------------------|-------------|--------------------------------------------------|
+| off                 | off or on   | The usual phones ring. Extensions can't be entered. |
+| on                  | off         | A secret menu: they only hear ringing, but can enter an extension they know while it rings. |
+| on                  | on          | "If you know your party's extension, you may dial it at any time." After 4 seconds without a key the usual phones ring, and an extension can still be entered. |
+
+After a wrong number, or when nobody picks up, a caller can try again, three
+times at most.
+
+### Who may enter what
+
+| Extension                       | Who can enter it                              |
+|---------------------------------|-----------------------------------------------|
+| A phone                         | Everyone, or only its `callers` if it has any |
+| One with `auto_answers: true`   | Only its `callers`                            |
+| `home_assistant_extension`      | Only `home_assistant_callers`                 |
 
 ```yaml
-outside_extensions:
-  - "101"
-  - "102"
+extension_calling: true
+call_menu: false
+home_assistant_extension: "104"
+home_assistant_callers:
+  - "+15551234567"
+extensions:
+  - number: "101"
+    name: Kitchen
+    password: a-long-password
+  - number: "103"
+    name: Jarvis
+    password: another-password
+    auto_answers: true
+    callers: "+15551234567, +15557654321"
 ```
 
-The gateway then answers each incoming call and says "If you know your party's
-extension, you may dial it at any time." The caller enters the number on their
-keypad and only that phone rings. If they enter nothing for 4 seconds, the
-phones in `ring_on_incoming` ring as before. After a wrong number, or when
-nobody picks up, they can try again, three times at most.
+`any` in a list accepts everyone. An extension that answers by itself never rings
+for ordinary calls. `outside_extensions` limits all of this to the extensions it
+lists. A caller who isn't accepted is treated as if the extension didn't exist.
 
-- **The gateway answers every call.** Your other Google Voice devices stop
-  ringing after a moment, and Google's voicemail no longer takes calls that
-  nobody picks up. Callers hear that nobody is available instead. Leave the
-  list empty to keep things as they were.
-- **Only the listed extensions can be reached**, and never an outside number.
-  Think twice before listing the Home Assistant extension: anyone who calls
-  your number could then talk to Assist, which can control your home.
+- **The gateway answers these calls itself**, also without the menu, because keys
+  only come through after that. Your other Google Voice devices stop ringing,
+  and Google's voicemail no longer takes the call. If every extension has a
+  list, that only happens for callers on a list, and everyone else's call rings
+  as usual.
+- **Caller ID can be faked.** A list keeps strangers away from Assist, but it is
+  no proof of who is calling. Limit what Assist can control if that worries you.
 - **To dial an extension straight from your contacts**, save the number with
   pauses and the extension after it, such as `+15551234567,,101`.
 

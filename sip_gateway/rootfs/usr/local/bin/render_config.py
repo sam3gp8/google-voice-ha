@@ -62,6 +62,9 @@ class Extension:
     name: str
     password: str
     codecs: tuple[str, ...] = ()
+    auto_answers: bool = False
+    # Who may enter this extension from outside: None is anyone.
+    callers: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +85,30 @@ class Options:
     relay_port: int = 5090
     call_numbers: tuple[str, ...] = ()
     hide_caller_id: bool = False
-    outside_extensions: tuple[str, ...] = ()
+    extension_calling: bool = False
+    call_menu: bool = False
+    outside_extensions: tuple[str, ...] = ()  # none listed: all of them
+    ha_callers: tuple[str, ...] | None = ()
+
+    @property
+    def rings(self) -> tuple[str, ...]:
+        """Extensions that ring for every call.
+
+        One that answers by itself would take each call before a person could.
+        """
+        auto = {e.number for e in self.extensions if e.auto_answers} | {self.ha_extension}
+        return tuple(n for n in self.ring_on_incoming if n not in auto)
+
+    @property
+    def outside(self) -> dict[str, tuple[str, ...] | None]:
+        """Extensions a caller from outside can enter, with who may (None: anyone)."""
+        if not self.extension_calling:
+            return {}
+        callers = {e.number: e.callers for e in self.extensions}
+        if self.ha_extension:
+            callers[self.ha_extension] = self.ha_callers
+        return {number: who for number, who in callers.items()
+                if who != () and number in (self.outside_extensions or callers)}
 
 
 @dataclass(frozen=True)
@@ -129,13 +155,23 @@ def _number(value, what: str) -> str:
     return value
 
 
-def _phone(value) -> str:
-    digits = re.sub(r"[\s().-]", "", _text(value, "google_voice_number"))
+def _phone(value, what: str = "google_voice_number") -> str:
+    digits = re.sub(r"[\s().-]", "", _text(value, what))
     if re.fullmatch(r"1?[2-9][0-9]{9}", digits):
         digits = "+1" + digits[-10:]
     if not _E164.fullmatch(digits):
-        raise OptionError("google_voice_number must be a phone number such as +15551234567")
+        raise OptionError(f"{what} must be a phone number such as +15551234567")
     return digits
+
+
+def _callers(values, what: str) -> tuple[str, ...] | None:
+    """Phone numbers that may enter an extension. None is anyone, for "any"."""
+    if isinstance(values, str):
+        values = values.split(",")
+    values = [text for v in values or [] if (text := _text(v, what))]
+    if any(v.lower() == ANY for v in values):
+        return None
+    return tuple(dict.fromkeys(_phone(v, what) for v in values))
 
 
 def _call_numbers(values) -> tuple[str, ...]:
@@ -197,7 +233,11 @@ def parse_options(raw: dict) -> Options:
                 f"extension {number} needs a password of at least {MIN_PASSWORD} characters")
         name = _text(item.get("name") or number, f"extension {number} name")
         codecs = _codecs(item.get("codecs"), f"extension {number} codecs") or default_codecs
-        extensions.append(Extension(number, name, password, codecs))
+        auto_answers = item.get("auto_answers") is True
+        callers = _callers(item.get("callers"), f"extension {number} callers")
+        if callers == () and not auto_answers:
+            callers = None  # a person decides whether to pick up
+        extensions.append(Extension(number, name, password, codecs, auto_answers, callers))
     numbers = [ext.number for ext in extensions]
 
     ha_extension = raw.get("home_assistant_extension") or None
@@ -256,7 +296,9 @@ def parse_options(raw: dict) -> Options:
         gv_mode=gv_mode, relay_port=relay_port,
         call_numbers=_call_numbers(raw.get("call_numbers")),
         hide_caller_id=raw.get("hide_caller_id") is True,
-        outside_extensions=outside, **gv,
+        extension_calling=raw.get("extension_calling") is True,
+        call_menu=raw.get("call_menu") is True, outside_extensions=outside,
+        ha_callers=_callers(raw.get("home_assistant_callers"), "home_assistant_callers"), **gv,
     )
 
 
@@ -480,6 +522,11 @@ def _dial_target(opts: Options, number: str) -> str:
     return f"${{PJSIP_DIAL_CONTACTS({number})}}"
 
 
+def _not_delivered(numbers: tuple[str, ...]) -> str:
+    return (f"Call not delivered: {' and '.join(numbers)} not signed in to the gateway"
+            if numbers else "Call not delivered: no phone rings for every call")
+
+
 def _ring(opts: Options, numbers: tuple[str, ...]) -> list[str]:
     """Dialplan steps, after the first, that ring numbers and end the call."""
     targets = [_dial_target(opts, n) for n in numbers]
@@ -487,67 +534,120 @@ def _ring(opts: Options, numbers: tuple[str, ...]) -> list[str]:
         f' same => n,GotoIf($["{"".join(targets)}"=""]?offline)',
         f" same => n,Dial({'&'.join(targets)},30)",
         " same => n,Hangup()",
-        f" same => n(offline),Log(WARNING,Call not delivered: {' and '.join(numbers)}"
-        " not signed in to the gateway)",
+        f" same => n(offline),Log(WARNING,{_not_delivered(numbers)})",
         # 404, which only says that this device can't take the call. Without a
         # cause it is 603, which asks the caller's side to stop ringing others.
         " same => n,Hangup(3)",
     ]
 
 
-def _ring_from_menu(opts: Options, numbers: tuple[str, ...], then: list[str]) -> list[str]:
-    """Dialplan steps, after the first, that ring numbers for a caller in the menu.
+def _is_caller(numbers: tuple[str, ...], label: str) -> list[str]:
+    """Dialplan steps that go to label when CALLER is one of numbers."""
+    forms = [form for number in numbers for form in
+             (number, number[1:], *([number[2:]] if number.startswith("+1") else []))]
+    return [f' same => n,GotoIf($["${{CALLER}}"="{form}"]?{label})' for form in forms]
 
-    The call is already answered, so when nobody picks up, the steps in then
-    have to tell the caller.
+
+def _offer(opts: Options) -> list[str]:
+    """Dialplan steps, after the first, for a call from outside."""
+    outside = opts.outside
+    if not outside:
+        return _ring(opts, opts.rings)
+    # A caller's keys don't come through before the call is answered. The wait
+    # lets the audio connect.
+    answer = ["Answer()", " same => n,Wait(1)", " same => n,Goto(extension-menu,s,1)"]
+    # Digits and + only, because CALLER goes into expressions.
+    out = [" same => n,Set(CALLER=${FILTER(0-9+,${CALLERID(num)})})"]
+    if None in outside.values():
+        return [*out, f" same => n,{answer[0]}", *answer[1:]]
+    # Everyone else's call stays unanswered while it rings, so that Google's
+    # voicemail still works for them.
+    known = tuple(dict.fromkeys(n for who in outside.values() for n in who))
+    return [*out, *_is_caller(known, "known"), *_ring(opts, opts.rings),
+            f" same => n(known),{answer[0]}", *answer[1:]]
+
+
+def _ring_answered(opts: Options, numbers: tuple[str, ...], flags: str,
+                   offline: list[str], then: list[str]) -> list[str]:
+    """Dialplan steps, after the first, that ring numbers in an answered call.
+
+    When nobody picks up, the steps in then have to tell the caller.
     """
     targets = [_dial_target(opts, n) for n in numbers]
     return [
         f' same => n,GotoIf($["{"".join(targets)}"=""]?offline)',
         # r: the caller's side stopped its own ringing tone when we answered.
-        f" same => n,Dial({'&'.join(targets)},30,r)",
+        f" same => n,Dial({'&'.join(targets)},30,{flags})",
         " same => n,Goto(unanswered)",
-        f" same => n(offline),Log(WARNING,Call not delivered: {' and '.join(numbers)}"
-        " not signed in to the gateway)",
+        f" same => n(offline),Log(WARNING,{_not_delivered(numbers)})",
+        *offline,
         " same => n(unanswered),NoOp()",
         *then,
     ]
 
 
 def _menu(opts: Options) -> list[str]:
-    """The menu where outside callers enter an extension.
+    """Where outside callers enter an extension, with or without a greeting.
 
     What a caller enters is only looked up in [outside-extensions], so it can
     never reach another extension or place a call out.
     """
-    longest = max(map(len, opts.outside_extensions))
-    out = [
-        "",
-        "[extension-menu]",
-        "exten => s,1,Set(ROUND=1)",
-        f" same => n,Set(PROMPT={MENU_GREETING})",
-        # Every message before a new try is part of PROMPT, because Read hears
-        # keys pressed while it speaks and Playback would lose them.
-        f" same => n(ask),Read(ENTERED,${{PROMPT}},{longest},,1,{MENU_WAIT})",
-        ' same => n,GotoIf($["${ENTERED}"=""]?everyone,1)',
-        " same => n,Log(NOTICE,Outside caller entered ${ENTERED})",
-        " same => n,Goto(outside-extensions,${ENTERED},1)",
+    outside = opts.outside
+    longest = max(map(len, outside))
+    look_up = [" same => n,Log(NOTICE,Outside caller entered ${ENTERED})",
+               " same => n,Goto(outside-extensions,${ENTERED},1)"]
+    out = ["", "[extension-menu]", "exten => s,1,Set(ROUND=1)",
+           # While phones ring, Dial's d option sends a key pressed to this context.
+           " same => n,Set(EXITCONTEXT=first-key)"]
+    if opts.call_menu:
+        out += [
+            f" same => n,Set(PROMPT={MENU_GREETING})",
+            # Every message before a new try is part of PROMPT, because Read hears
+            # keys pressed while it speaks and Playback would lose them.
+            f" same => n(ask),Read(ENTERED,${{PROMPT}},{longest},,1,{MENU_WAIT})",
+            ' same => n,GotoIf($["${ENTERED}"=""]?everyone,1)',
+            *look_up,
+        ]
+    else:
+        out.append(" same => n(ask),Goto(everyone,1)")
+    # With no phone to ring, someone who knows an extension still gets time to
+    # enter it, while hearing the ringing tone.
+    quiet = [] if opts.call_menu else [
+        f" same => n,Read(ENTERED,ring,{longest},i,1,{2 * MENU_WAIT})",
+        ' same => n,GotoIf($["${ENTERED}"=""]?unanswered)', *look_up]
+    out += [
         " same => n(again),Set(ROUND=$[${ROUND}+1])",
         f" same => n,GotoIf($[${{ROUND}}<={MENU_ROUNDS}]?ask:bye,1)",
-        "exten => everyone,1,Log(NOTICE,Outside caller entered no extension)",
-        " same => n,Playback(pls-hold-while-try)",
-        *_ring_from_menu(opts, opts.ring_on_incoming, [" same => n,Playback(vm-nobodyavail)",
-                                                   " same => n,Goto(bye,1)"]),
+        "exten => everyone,1,NoOp()",
+        *([" same => n,Log(NOTICE,Outside caller entered no extension)",
+           " same => n,Playback(pls-hold-while-try)"] if opts.call_menu else []),
+        *_ring_answered(opts, opts.rings, "rd", quiet, [
+            " same => n,Playback(vm-nobodyavail)", " same => n,Goto(bye,1)"]),
         "exten => bye,1,Playback(vm-goodbye)",
         " same => n,Hangup()",
         "",
+        "[first-key]",
+        # Read returns at once when it has nothing to play.
+        f"exten => _[0-9],1,Read(REST,silence/1,{longest - 1},,1,{MENU_WAIT})",
+        " same => n,Set(ENTERED=${EXTEN}${REST})",
+        *look_up,
+        "",
         "[outside-extensions]",
     ]
-    for number in opts.outside_extensions:
-        out += [f"exten => {number},1,Playback(transfer)",
-                *_ring_from_menu(opts, (number,), [
-                    f" same => n,Set(PROMPT=vm-nobodyavail&{MENU_GREETING})",
-                    " same => n,Goto(extension-menu,s,again)"])]
+    for number, callers in outside.items():
+        out.append(f"exten => {number},1,NoOp()")
+        if callers is not None:
+            out += [*_is_caller(callers, "allowed"),
+                    f" same => n,Log(NOTICE,Caller is not on the list for {number})",
+                    " same => n,Goto(0,1)",
+                    " same => n(allowed),NoOp()"]
+        nobody = [f" same => n,Set(PROMPT=vm-nobodyavail&{MENU_GREETING})"] \
+            if opts.call_menu else [" same => n,Playback(vm-nobodyavail)"]
+        out += [*([" same => n,Playback(transfer)"] if opts.call_menu else []),
+                *_ring_answered(opts, (number,), "r", [], [
+                    *nobody, " same => n,Goto(extension-menu,s,again)"])]
+    # A wrong number, and one that the caller may not reach, sound the same.
+    # Without the menu the phones just go on ringing.
     return out + [
         "exten => _[0-9*A-D]!,1,Set(PROMPT=pbx-invalid)",
         " same => n,Goto(extension-menu,s,again)",
@@ -605,16 +705,12 @@ def _extensions(opts: Options, trunk: bool) -> str:
             # Tells Home Assistant who is calling. Asterisk adds the caller's
             # number and name to the event itself. See incoming_calls.py.
             " same => n,UserEvent(IncomingCall)",
-            # The menu needs an answered call, because a caller's keys don't come
-            # through before that. The second lets the audio connect.
-            *([" same => n,Answer()", " same => n,Wait(1)",
-               " same => n,Goto(extension-menu,s,1)"] if opts.outside_extensions else
-              _ring(opts, opts.ring_on_incoming)),
+            *_offer(opts),
             # Google calls the registered contact, whose user part is the
             # account's number (GVSIP) or its long sign-in name (web).
             "exten => _[-_+0-9A-Za-z].,1,Goto(s,1)",
         ]
-        if opts.outside_extensions:
+        if opts.outside:
             out += _menu(opts)
     if trunk and opts.call_numbers:
         out += [
@@ -718,6 +814,7 @@ load => app_dial.so
 load => app_verbose.so
 load => func_callerid.so
 load => func_cut.so
+load => func_strings.so
 ; The menu for outside callers
 load => app_read.so
 load => format_gsm.so
@@ -790,6 +887,25 @@ def render(opts: Options, sign_in: WebSignIn | None = None,
     }
 
 
+def _calling_summary(opts: Options) -> list[str]:
+    """What callers from outside can do, for the log."""
+    lines = []
+    if skipped := [n for n in opts.ring_on_incoming if n not in opts.rings]:
+        lines.append(f"{', '.join(skipped)} answers by itself, so it does not ring for every "
+                     "call. Only accepted callers who enter it get through.")
+    if opts.outside:
+        lines.append("Extension calling is on, " + ("with" if opts.call_menu else "without")
+                     + " the call menu. Outside callers can enter " + ", ".join(
+                         number + ("" if who is None else
+                                   f" (only {', '.join('…' + n[-4:] for n in who)})")
+                         for number, who in opts.outside.items()) + ".")
+    elif opts.extension_calling:
+        lines.append("Extension calling is on, but there is no extension that anyone may enter.")
+    elif opts.call_menu:
+        lines.append("The call menu is off, because it needs extension calling.")
+    return lines
+
+
 def summary(opts: Options, sign_in: WebSignIn | None = None) -> str:
     lines = [f"SIP server on port {opts.sip_port} (UDP and TCP)."]
     lines.append("Extensions: " + ", ".join(f"{e.number} ({e.name})" for e in opts.extensions))
@@ -798,18 +914,17 @@ def summary(opts: Options, sign_in: WebSignIn | None = None) -> str:
                      f"{opts.ha_host}:{opts.ha_port}.")
     if opts.gv_mode == "gvsip":
         lines.append("Google Voice: experimental GVSIP trunk. Incoming calls ring "
-                     + ", ".join(opts.ring_on_incoming) + ".")
+                     + (", ".join(opts.rings) or "no phone") + ".")
     elif opts.gv_mode == "web" and sign_in:
         lines.append("Google Voice: web app trunk through the relay. Incoming calls ring "
-                     + ", ".join(opts.ring_on_incoming) + ".")
+                     + (", ".join(opts.rings) or "no phone") + ".")
     elif opts.gv_mode == "web":
         lines.append("Google Voice: waiting for the Google Voice integration to share its "
                      "sign-in for calls. Only calls between extensions work until then.")
     else:
         lines.append("Google Voice: off. Only calls between extensions work.")
-    if opts.outside_extensions and opts.gv_mode != "off":
-        lines.append("Calls from outside are answered by a menu, where callers can enter "
-                     + ", ".join(opts.outside_extensions) + ".")
+    if opts.gv_mode != "off":
+        lines += _calling_summary(opts)
     if opts.hide_caller_id and opts.gv_mode != "off":
         lines.append("Calls out hide your number. Some phones block such calls.")
     if opts.call_numbers and opts.gv_mode != "off":

@@ -219,26 +219,38 @@ def test_gvsip_trunk_loads_with_google_oauth(gateway):
 # ------------------------------------------------- Menu for outside callers
 
 @pytest.fixture
-def menu(gateway, monkeypatch):
-    """The gateway with its menu on, a phone at 101 and 103, and an outside caller.
+def menu(outside):
+    return outside(call_menu=True, outside_extensions=["103"])
+
+
+@pytest.fixture
+def outside(gateway, monkeypatch):
+    """The gateway with extension calling, phones at 101 and 103, and an outside caller.
 
     The caller signs in as 102, which is moved to where Google's calls come in.
     """
     monkeypatch.setattr(rc, "MENU_GREETING", str(
         Path(rc.__file__).parents[2] / "share/gv-gateway/extension-menu"))
-    raw = options(google_voice_mode="gvsip", google_voice_number="+15552345678",
-                  google_refresh_token="1//test", google_oauth_client_id="id",
-                  google_oauth_client_secret="test-secret", outside_extensions=["103"])
-    raw["extensions"].append({"number": "103", "name": "Office", "password": "secret-103"})
-    files = rc.render(rc.parse_options(raw))
-    before, after = files["pjsip.conf"].split("[102]", 1)
-    files["pjsip.conf"] = before + "[102]" + after.replace(
-        "context=from-local", "context=from-google-voice", 1)
-    gateway(None, files=files)
-    uas = {n: UA(n, f"secret-{n}", SIP_PORT) for n in ("101", "102", "103")}
-    for ua in uas.values():
-        assert ua.register().startswith("SIP/2.0 200")
-    yield uas
+    uas = {}
+
+    def start(caller="102", **extra):
+        raw = options(google_voice_mode="gvsip", google_voice_number="+15552345678",
+                      google_refresh_token="1//test", google_oauth_client_id="id",
+                      google_oauth_client_secret="test-secret", extension_calling=True, **extra)
+        raw["extensions"].append({"number": "103", "name": "Office", "password": "secret-103"})
+        files = rc.render(rc.parse_options(raw))
+        before, after = files["pjsip.conf"].split("[102]", 1)
+        files["pjsip.conf"] = before + "[102]" + after.replace(
+            "context=from-local", "context=from-google-voice", 1).replace(
+            "<102>", f"<{caller}>", 1)
+        gateway(None, files=files)
+        uas.update({n: UA(n, f"secret-{n}", SIP_PORT) for n in ("101", "102", "103")})
+        for ua in uas.values():
+            assert ua.register().startswith("SIP/2.0 200")
+        uas["200"] = UA("ha", "", SIP_PORT, port=HA_PORT)
+        return uas
+
+    yield start
     for ua in uas.values():
         ua.close()
 
@@ -271,6 +283,51 @@ def test_an_outside_caller_cannot_enter_an_extension_that_is_not_listed(menu):
     menu["102"].press("103", port)
     thread.join()
     assert "from" in ring["value"]
+
+
+def test_secret_menu_rings_the_usual_phones_until_an_extension_is_entered(outside):
+    uas = outside(ring_on_incoming=["101", "200"])
+    ringing, rang = in_thread(uas["101"].wait_for_invite, 10, "180 Ringing")
+    port = uas["102"].call_with_keys("s1")
+    ringing.join()
+    assert "from" in rang["value"]
+    with pytest.raises(TimeoutError):  # it would pick up at once
+        uas["200"].wait_for_invite(timeout=1)
+    thread, answered = in_thread(uas["103"].answer_call)
+    uas["102"].press("103", port)
+    thread.join()
+    assert uas["103"].hang_up(answered["value"]).startswith("SIP/2.0 200")
+    uas["102"].wait_for_bye()
+
+
+@pytest.mark.parametrize(("caller", "accepted"), [("+15552223333", True), ("+15554445555", False)])
+def test_home_assistant_answers_only_accepted_callers(outside, caller, accepted):
+    uas = outside(caller, home_assistant_callers=["555-222-3333"])
+    ringing, _ = in_thread(uas["101"].wait_for_invite, 10, "180 Ringing")
+    port = uas["102"].call_with_keys("s1")
+    ringing.join()
+    thread, answered = in_thread(uas["200"].wait_for_invite, 6)
+    uas["102"].press("200", port)
+    thread.join()
+    assert ("value" in answered) is accepted
+
+
+def test_secret_menu_when_no_usual_phone_is_signed_in(outside):
+    uas = outside(ring_on_incoming=["200"])  # so nothing rings
+    port = uas["102"].call_with_keys("s1")
+    time.sleep(2)
+    thread, ring = in_thread(uas["103"].wait_for_invite, 10)
+    uas["102"].press("103", port)
+    thread.join()
+    assert "from" in ring["value"]
+
+
+def test_a_caller_on_no_list_is_not_answered(outside):
+    uas = outside("+15554445555", outside_extensions=["200"],
+                  home_assistant_callers=["+15552223333"])
+    thread, _ = in_thread(uas["101"].wait_for_invite)  # says it is busy
+    assert uas["102"].call("s1").startswith("SIP/2.0 486")
+    thread.join()
 
 
 # ------------------------------------------------- Google Voice, web app way

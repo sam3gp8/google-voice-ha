@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0]
+
+### Added
+- **Extension calling** (`extension_calling`) and **Call menu** (`call_menu`), two switches that are always visible in the add-on's configuration. With extension calling alone, callers hear only ringing, and those who know an extension can enter it. With the menu too, a greeting tells them. The menu does nothing without extension calling. Both are off at first.
+- Lists of accepted callers: `home_assistant_callers` for the Home Assistant extension, and `callers` on any other extension.
+- `auto_answers` on an extension, for a phone or app that picks up by itself.
+- Callers can also enter an extension while the usual phones are ringing.
+
+### Changed
+- The Home Assistant extension no longer rings for ordinary calls, even when it is in `ring_on_incoming`, because it picked up every call at once. It is reached only by a caller on its list who enters it.
+- `outside_extensions` no longer turns the menu on. Turn on `extension_calling` and `call_menu` instead. The list limits which extensions can be entered, and empty now means all of them.
+
 ## [0.7.0]
 
 ### Added
