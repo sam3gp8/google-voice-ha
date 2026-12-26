@@ -345,7 +345,7 @@ def test_incoming_call_is_reported_until_it_ends(gateway, google, api):  # noqa:
 def test_a_caller_in_the_menu_is_ringing_until_a_person_answers(gateway, google, api, monkeypatch):  # noqa: F811
     monkeypatch.setattr(rc, "MENU_GREETING", str(
         Path(rc.__file__).parents[2] / "share/gv-gateway/extension-menu"))
-    watcher = follow(gateway, google, api(outside_extensions=["102"]))
+    watcher = follow(gateway, google, api(extension_calling=True, call_menu=True))
     phone = UA("101", "secret-101", SIP_PORT)
     try:
         phone.register()

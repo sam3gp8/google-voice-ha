@@ -12,13 +12,22 @@ configuration:
     description: "Codecs every extension offers, best first, separated by commas: any of opus, g722, ulaw, alaw, gsm. Default opus,g722,ulaw,alaw. Asterisk converts between them, so phones with different codecs can share a call. An extension can set its own codecs the same way."
   extensions:
     name: Extensions
-    description: One entry per phone, softphone or app. Each signs in with its number as the user name and its password, which needs at least 8 characters.
+    description: One entry per phone, softphone or app. Each signs in with its number as the user name and its password, which needs at least 8 characters. For extension calling, callers can limit who may enter the extension, as phone numbers separated by commas, and auto_answers is for a phone or app that picks up by itself, so that it rings only for its callers.
   ring_on_incoming:
     name: Ring on incoming calls
-    description: Extensions that ring when someone calls your Google Voice number. Can include the Home Assistant extension.
+    description: Extensions that ring when someone calls your Google Voice number. Extensions that answer by themselves, such as Home Assistant's, are left out.
+  extension_calling:
+    name: Extension calling
+    description: "Someone calling your Google Voice number can enter an extension on their keypad and ring only that one. The gateway then answers the calls of everyone who may enter an extension, so your other Google Voice devices stop ringing and Google's voicemail no longer picks up those calls."
+  call_menu:
+    name: Call menu
+    description: "Tells callers that they can enter an extension. Off, callers only hear ringing, and extensions work for those who know about them. Needs extension calling to be on."
   outside_extensions:
-    name: Extensions outside callers can enter
-    description: "Extensions that someone calling your Google Voice number can reach by entering the number on their keypad. Listing any makes the gateway answer every incoming call with a short menu, so your other Google Voice devices stop ringing and Google's voicemail no longer picks up. Callers who enter nothing ring the extensions above. Empty means no menu."
+    name: Extensions callers can enter
+    description: "Limits extension calling to these extensions. Empty means all of them."
+  home_assistant_callers:
+    name: Callers accepted by Home Assistant
+    description: "Phone numbers, such as +15551234567, that may reach the Home Assistant extension by entering it, or any for everyone. Empty means nobody. It answers by itself, so it never rings for ordinary calls."
   home_assistant_extension:
     name: Home Assistant extension
     description: A number that rings Home Assistant's VoIP integration, so Assist answers. Leave empty to leave Home Assistant out.
