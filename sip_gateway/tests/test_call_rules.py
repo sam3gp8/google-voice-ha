@@ -41,16 +41,20 @@ def test_call_numbers_option():
             rc.parse_options({**BASE, "call_numbers": [bad]})
 
 
-def test_manager_is_off_until_a_number_is_listed():
+def test_calls_out_are_off_until_a_number_is_listed():
     sign_in = rc.WebSignIn("user", "password", rc.WEB_SIP_DOMAIN, 2_000_000_000)
     web = {**BASE, "google_voice_mode": "web"}
     off = rc.render(rc.parse_options(web), sign_in, "s3cret")
-    assert off["manager.conf"] == "[general]\nenabled=no\n"
+    # Only the user that reports incoming calls, which may not start any.
+    assert "[incoming]" in off["manager.conf"]
+    assert "[calls]" not in off["manager.conf"] and "write=" not in off["manager.conf"]
     assert "[announce]" not in off["extensions.conf"]
     on = rc.render(rc.parse_options({**web, "call_numbers": ["any"]}), sign_in, "s3cret")
     assert "bindaddr=127.0.0.1" in on["manager.conf"]
-    assert "secret=s3cret" in on["manager.conf"]
+    assert "[calls]\nsecret=s3cret" in on["manager.conf"]
     assert "[announce]" in on["extensions.conf"]
+    unused = rc.render(rc.parse_options({**web, "google_voice_mode": "off"}), None, "s3cret")
+    assert unused["manager.conf"] == "[general]\nenabled=no\n"
 
 
 def test_ports_for_calls_are_kept_free():

@@ -59,6 +59,8 @@ for phones, Jarvis and Home Assistant's VoIP integration. Its `web` mode
 reaches Google Voice the way the web app does, with a sign-in for calls that
 this integration renews every day.
 
+- `sensor.google_voice_incoming_call` shows who is calling, see
+  [Announce who is calling](#announce-who-is-calling).
 - `google_voice.place_call` calls a `number` and speaks a `message`, then
   returns how the call went. The add-on's `call_numbers` option lists the
   numbers it may call, and is empty at first. See
@@ -66,6 +68,46 @@ this integration renews every day.
 - `google_voice.probe_calling`, a read-only action that asks Google how it
   offers calling to your account and shows the reply with secrets hidden. Run
   it from **Developer tools > Actions**. It places no call.
+
+## Announce who is calling
+
+With the [SIP gateway add-on](sip_gateway/DOCS.md) 0.7.0 or later connected to
+Google Voice, `sensor.google_voice_incoming_call` is `ringing`, `answered` or
+`idle`. It is unavailable while the add-on is not running. Its attributes keep
+the last caller after the call:
+
+| Attribute     | Meaning                                                       |
+|---------------|---------------------------------------------------------------|
+| `caller`      | Who to announce: the name, else the number as `555-123-4567`, else `Unknown caller` |
+| `number`      | The number as `+15551234567`, or empty if the caller hides it  |
+| `name`        | The name, or empty if there is none                           |
+| `answered_by` | The extension that answered, or `home-assistant`              |
+| `call_id`     | Different for each call                                       |
+| `call_event`  | The name of the event below                                   |
+
+To hear names, open the integration's **Configure** and add people as
+`Mom: +15551234567`. Without an entry there, the name is the one Google sends
+with the call, if any.
+
+The `google_voice_incoming_call` event fires once for each new call, with
+`caller`, `number`, `name` and `call_id`. It suits announcements best, because
+it also covers a second call that comes in during another:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: google_voice_incoming_call
+actions:
+  - action: tts.speak
+    target:
+      entity_id: tts.piper
+    data:
+      media_player_entity_id: media_player.kitchen
+      message: "Call from {{ trigger.event.data.caller }}"
+```
+
+A call that you answer on another device, such as your cell phone, goes from
+`ringing` to `idle` with `answered_by` empty, the same as a missed call.
 
 ## Icon
 

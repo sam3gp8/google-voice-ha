@@ -60,4 +60,9 @@ CONF_ANDROID_ID = "android_id"        # device id used to mint the master token
 # attribute, so that listeners can tell whether this version fires it.
 EVENT_MESSAGE_RECEIVED = "google_voice_message_received"
 
+# Fired once for each new call to the Google Voice number, as it starts to ring.
+# The incoming call sensor names it in an attribute, for the same reason.
+EVENT_INCOMING_CALL = "google_voice_incoming_call"
+CONF_CALLER_NAMES = "caller_names"    # option: "Mom: +15551234567", one per person
+
 DEFAULT_SCAN_INTERVAL = 60  # seconds; polling (no headless FCM push, see README)

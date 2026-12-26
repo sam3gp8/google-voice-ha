@@ -40,6 +40,13 @@ INBOX = (
 
 
 @pytest.fixture(autouse=True)
+def no_gateway():
+    """tests/test_incoming.py fakes the add-on. Here there is none."""
+    with patch("custom_components.google_voice.incoming.IncomingCalls.async_run"):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def quiet_sign_in_keeper(request):
     """Most tests don't fake the calls the sign-in keeper makes at start."""
     if "keeper" in request.fixturenames:

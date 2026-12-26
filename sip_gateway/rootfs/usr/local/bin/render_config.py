@@ -602,6 +602,9 @@ def _extensions(opts: Options, trunk: bool) -> str:
         out += [
             # GVSIP adds a suffix to the caller's number; keep the number only.
             "exten => s,1,Set(CALLERID(num)=${CUT(CALLERID(num),.,1)})",
+            # Tells Home Assistant who is calling. Asterisk adds the caller's
+            # number and name to the event itself. See incoming_calls.py.
+            " same => n,UserEvent(IncomingCall)",
             # The menu needs an answered call, because a caller's keys don't come
             # through before that. The second lets the audio connect.
             *([" same => n,Answer()", " same => n,Wait(1)",
@@ -630,16 +633,23 @@ def _extensions(opts: Options, trunk: bool) -> str:
     return "\n".join(out)
 
 
-def _manager(secret: str | None) -> str:
-    """Asterisk's manager, for gv_call_api.py on this machine and nothing else."""
-    if not secret:
+def _manager(opts: Options, secret: str | None) -> str:
+    """Asterisk's manager, for gv_call_api.py on this machine and nothing else.
+
+    The user that follows incoming calls can only read. The one that places
+    calls exists only when there are numbers that may be called.
+    """
+    if not secret or (opts.gv_mode == "off" and not opts.call_numbers):
         return "[general]\nenabled=no\n"
     return "\n".join([
         "[general]", "enabled=yes", "webenabled=no", "bindaddr=127.0.0.1",
         f"port={MANAGER_PORT}", "",
-        "[calls]", f"secret={secret}",
+        "[incoming]", f"secret={secret}",
         "deny=0.0.0.0/0.0.0.0", "permit=127.0.0.1/255.255.255.255",
-        "read=call,user", "write=call,originate", "",
+        "read=call,user", "",
+        *(["[calls]", f"secret={secret}",
+           "deny=0.0.0.0/0.0.0.0", "permit=127.0.0.1/255.255.255.255",
+           "read=call,user", "write=call,originate", ""] if opts.call_numbers else []),
     ])
 
 
@@ -711,7 +721,7 @@ load => func_cut.so
 ; The menu for outside callers
 load => app_read.so
 load => format_gsm.so
-; Calls Home Assistant starts
+; Calls Home Assistant starts, and reporting incoming ones
 load => app_waitforsilence.so
 load => app_playback.so
 load => app_userevent.so
@@ -767,7 +777,7 @@ def render(opts: Options, sign_in: WebSignIn | None = None,
     quiet = {name: "; Asterisk's defaults.\n" for name in QUIET_FILES}
     return {
         **quiet,
-        "manager.conf": _manager(manager_secret if opts.call_numbers else None),
+        "manager.conf": _manager(opts, manager_secret),
         "cdr.conf": "[general]\nenable=no\n",
         "cel.conf": "[general]\nenable=no\n",
         "indications.conf": INDICATIONS,

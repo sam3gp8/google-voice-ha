@@ -4,14 +4,17 @@ No call leaves the machine.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import math
+import re
 import socket
 import struct
 import threading
 import time
 import wave
+from pathlib import Path
 
 import aiohttp
 import pytest
@@ -57,7 +60,7 @@ class Api:
             audio_dir=self.audio, manager_port=rc.MANAGER_PORT)
 
     async def start(self):
-        self.runner = web.AppRunner(self.api.app())
+        self.runner = web.AppRunner(self.api.app(), handler_cancellation=True)
         await self.runner.setup()
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
         await site.start()
@@ -268,3 +271,145 @@ def test_hanging_up_during_the_message(gateway, google, api):  # noqa: F811
         assert (result["status"], result["answered"]) == ("hung_up", True), result
     finally:
         callee.close()
+
+
+# ---------------------------------------------------------- who is calling
+
+class Watcher:
+    """Reads /incoming as the integration does."""
+
+    def __init__(self, made) -> None:
+        self.seen: list[list[dict]] = []
+        self._thread = asyncio.run_coroutine_threadsafe(self._run(made), made.google.loop)
+
+    async def _run(self, made) -> None:
+        async with aiohttp.ClientSession() as session, session.get(
+                f"http://127.0.0.1:{made.port}/incoming",
+                headers={"Authorization": f"Bearer {KEY}"}) as response:
+            assert response.status == 200
+            async for line in response.content:
+                if line.strip():
+                    self.seen.append(json.loads(line)["calls"])
+
+    def until(self, count: int) -> list[list[dict]]:
+        deadline = time.monotonic() + 15
+        while len(self.seen) < count and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return self.seen
+
+    def close(self) -> None:
+        self._thread.cancel()
+
+
+def ring(google, call_id, **changes):  # noqa: F811
+    target = re.search(r"<([^>]+)>", google.contact).group(1)
+    invite = google.invite(target, call_id)
+    for old, new in changes.get("replace", {}).items():
+        assert old in invite
+        invite = invite.replace(old, new)
+    google.run(google.send(invite))
+
+
+def follow(gateway, google, made):  # noqa: F811
+    start(gateway, google, made)
+    deadline = time.monotonic() + 15
+    while not made.api.incoming.connected and time.monotonic() < deadline:
+        time.sleep(0.05)
+    watcher = Watcher(made)
+    assert watcher.until(1) == [[]]
+    return watcher
+
+
+def test_incoming_call_is_reported_until_it_ends(gateway, google, api):  # noqa: F811
+    made = api(call_numbers=[])  # works without letting Home Assistant call out
+    watcher = follow(gateway, google, made)
+    phone = UA("101", "secret-101", SIP_PORT)
+    try:
+        phone.register()
+        thread, answered = in_thread(lambda: phone.answer_call(codec="opus"))
+        ring(google, "call-1")
+        thread.join()
+        assert len(watcher.until(3)) == 3
+        phone.hang_up(answered["value"])
+        _, ringing, picked_up, ended = watcher.until(4)
+        call_id = ringing[0]["call_id"]
+        assert ringing == [{"call_id": call_id, "number": "+15557654321", "name": "Caller",
+                            "status": "ringing", "answered_by": None}]
+        assert picked_up == [{**ringing[0], "status": "answered", "answered_by": "101"}]
+        assert ended == []
+    finally:
+        watcher.close()
+        phone.close()
+
+
+def test_a_caller_in_the_menu_is_ringing_until_a_person_answers(gateway, google, api, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(rc, "MENU_GREETING", str(
+        Path(rc.__file__).parents[2] / "share/gv-gateway/extension-menu"))
+    watcher = follow(gateway, google, api(outside_extensions=["102"]))
+    phone = UA("101", "secret-101", SIP_PORT)
+    try:
+        phone.register()
+        ring(google, "call-3")
+        assert watcher.until(2)[1][0]["status"] == "ringing"
+        answered = phone.answer_call(timeout=25, codec="opus")
+        phone.hang_up(answered)
+        seen = watcher.until(4)
+        assert [[(c["status"], c["answered_by"]) for c in calls] for calls in seen] == [
+            [], [("ringing", None)], [("answered", "101")], []]
+    finally:
+        watcher.close()
+        phone.close()
+
+
+def test_hidden_caller_and_nobody_signed_in(gateway, google, api):  # noqa: F811
+    watcher = follow(gateway, google, api())
+    try:
+        ring(google, "call-2", replace={'"Caller" <sip:+15557654321@':
+                                        '"Anonymous" <sip:anonymous@'})
+        _, ringing, ended = watcher.until(3)
+        assert (ringing[0]["number"], ringing[0]["name"]) == (None, None)
+        assert ended == []
+    finally:
+        watcher.close()
+
+
+def test_calls_out_are_not_incoming(gateway, google, api):  # noqa: F811
+    made = api()
+    watcher = follow(gateway, google, made)
+    google.answers["INVITE"] = "486 Busy Here"
+    try:
+        assert made.call()[1]["status"] == "busy"
+        assert watcher.seen == [[]]
+    finally:
+        watcher.close()
+
+
+def test_incoming_needs_the_key(google, api):  # noqa: F811
+    made = api()
+
+    async def get():
+        async with aiohttp.ClientSession() as session, session.get(
+                f"http://127.0.0.1:{made.port}/incoming") as response:
+            return response.status
+
+    assert google.run(get()) == 401
+
+
+def test_the_reporting_user_cannot_place_calls(gateway, google, api):  # noqa: F811
+    made = api()
+    start(gateway, google, made)
+
+    async def originate():
+        manager = await gv_call_api.Manager.connect(rc.MANAGER_PORT, SECRET, "incoming")
+        try:
+            await manager.send({"Action": "Originate", "ActionID": "x", "Async": "true",
+                                "Channel": f"PJSIP/{NUMBER}@google-voice",
+                                "Context": "announce", "Exten": "s", "Priority": "1"})
+            while (reply := await manager.receive()).get("ActionID") != "x":
+                pass
+            return reply
+        finally:
+            manager.close()
+
+    reply = google.run(originate())
+    assert reply["Response"] == "Error" and "ermission" in reply["Message"]

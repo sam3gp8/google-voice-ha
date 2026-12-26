@@ -1,5 +1,5 @@
 name: Google Voice SIP gateway
-version: "0.6.0"
+version: "0.7.0"
 slug: gv_sip_gateway
 description: >-
   A SIP server for your phones, Home Assistant and Jarvis, with an experimental

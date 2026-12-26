@@ -305,7 +305,7 @@ def google(tmp_path):
     run(fake.start())
     bridge = Relay(fake.url, "127.0.0.1", RELAY_PORT, sign_in=sign_in_file)
     run(bridge.start())
-    fake.run = run
+    fake.run, fake.loop = run, loop
     yield fake
     run(bridge.close())
     run(fake.close())

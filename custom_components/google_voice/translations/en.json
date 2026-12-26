@@ -69,5 +69,22 @@
       "reauth_successful": "You are signed in again.",
       "wrong_account": "That is a different Google account. Sign in with the one this entry was set up for."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Who is calling",
+        "description": "Names for the incoming call sensor, so that announcements can say who is calling. Callers without a name here are announced by their number.",
+        "data": {
+          "caller_names": "Names and numbers"
+        },
+        "data_description": {
+          "caller_names": "One person in each field, as a name, a colon and a number, such as Mom: +15551234567"
+        }
+      }
+    },
+    "error": {
+      "invalid_caller_name": "\"{detail}\" is not a name, a colon and a phone number, such as Mom: +15551234567"
+    }
   }
 }
